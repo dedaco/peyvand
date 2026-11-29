@@ -1,0 +1,52 @@
+stages:
+  - build
+
+build-android:
+  stage: build
+  image: ghcr.io/cirruslabs/flutter:3.27.4
+  variables:
+    PUB_CACHE: "$CI_PROJECT_DIR/.pub-cache"
+    GIT_DEPTH: "1"
+  cache:
+    key: pub-android
+    paths:
+      - .pub-cache/
+  script:
+    - flutter --version
+    - flutter pub get
+    - flutter build apk --release
+    - ls -l build/app/outputs/flutter-apk/
+  artifacts:
+    name: "peyvand-android-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - build/app/outputs/flutter-apk/app-release.apk
+    expire_in: 7 days
+
+build-windows:
+  stage: build
+  tags:
+    - saas-windows-medium-amd64
+  variables:
+    PUB_CACHE: "$CI_PROJECT_DIR/.pub-cache"
+    GIT_DEPTH: "1"
+  cache:
+    key: pub-windows
+    paths:
+      - .pub-cache/
+  script:
+    - git config --global core.longpaths true
+    - $ProgressPreference = 'SilentlyContinue'
+    - $sdk = "$env:USERPROFILE\flutter-sdk"
+    - if (-not (Test-Path "$sdk\bin\flutter.bat")) { Invoke-WebRequest -Uri "https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_$env:FLUTTER_VERSION-stable.zip" -OutFile "$env:TEMP\flutter.zip" -UseBasicParsing; if (Test-Path $sdk) { Remove-Item $sdk -Recurse -Force }; Expand-Archive -Path "$env:TEMP\flutter.zip" -DestinationPath "$env:TEMP\_flx" -Force; Move-Item "$env:TEMP\_flx\flutter" $sdk -Force; Remove-Item "$env:TEMP\_flx" -Recurse -Force; Remove-Item "$env:TEMP\flutter.zip" -Force }
+    - $env:PATH = "$sdk\bin;$env:PATH"
+    - flutter --version
+    - flutter doctor -v
+    - flutter pub get
+    - flutter build windows --release
+    - if (Test-Path peyvand-windows.zip) { Remove-Item peyvand-windows.zip -Force }
+    - Compress-Archive -Path "build\windows\x64\runner\Release\*" -DestinationPath peyvand-windows.zip
+  artifacts:
+    name: "peyvand-windows-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - peyvand-windows.zip
+    expire_in: 7 days

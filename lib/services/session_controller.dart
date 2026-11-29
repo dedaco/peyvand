@@ -1,0 +1,771 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:android_intent_plus/android_intent.dart';
+import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:receive_sharing_intent/receive_sharing_intent.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../core/constants.dart';
+import '../core/models.dart';
+import '../core/net_utils.dart';
+import '../protocol/transfer_client.dart';
+import '../protocol/transfer_server.dart';
+import 'discovery_service.dart';
+
+enum HostPhase { idle, checking, wifi, waitingHotspot, enablingHotspot, hotspot, noNetwork, denied, closed }
+
+enum JoinPhase { idle, checking, offline, scanning, connecting, connected, failed }
+
+/// Central orchestrator: hosting, hotspot fallback, joining, transfers,
+/// share-intent queue, history and settings. Screens listen to this notifier.
+class SessionController extends ChangeNotifier {
+  SessionController._internal() {
+    // initialization happens in bootstrap() so plugin calls run after
+    // WidgetsFlutterBinding.ensureInitialized()
+  }
+
+  static final SessionController I = SessionController._internal();
+
+  bool get isAndroid => Platform.isAndroid;
+  bool get isDesktop => Platform.isWindows;
+
+  // ── settings ──
+  String deviceName = 'دستگاه من';
+  ThemeMode themeMode = ThemeMode.system;
+  bool autoSave = true;
+  List<HistoryEntry> history = [];
+
+  // ── messages ──
+  final List<ScenarioMsg> feed = <ScenarioMsg>[];
+  ScenarioMsg? lastSnack;
+
+  // ── hosting ──
+  HostPhase hostPhase = HostPhase.idle;
+  TransferServer? server;
+  int serverPort = 0;
+  String advertiseIp = '';
+  bool hotspotMode = false;
+  String hotspotSsidInput = '';
+  String hotspotPassInput = '';
+  final List<PeerInfo> peers = <PeerInfo>[];
+  final List<TransferTask> tasks = <TransferTask>[];
+  final List<ReceivedFile> received = <ReceivedFile>[];
+  Timer? _pollTimer;
+  Timer? _idleTimer;
+  DateTime? _idleSince;
+  bool _idleWarned = false;
+
+  // ── joining ──
+  JoinPhase joinPhase = JoinPhase.idle;
+  TransferClient? client;
+  QrPayload? pendingPayload;
+  String? joinError;
+  List<SharedFile> remoteShared = <SharedFile>[];
+
+  // ── share-intent queue ──
+  final List<String> shareQueue = <String>[];
+
+  final DiscoveryService discovery = DiscoveryService();
+
+  // ── throttled notifications ──
+  bool _dirty = false;
+  Timer? _notifyTimer;
+
+  void _mark() {
+    _dirty = true;
+    _notifyTimer ??= Timer(const Duration(milliseconds: 90), () {
+      _notifyTimer = null;
+      if (_dirty) {
+        _dirty = false;
+        notifyListeners();
+      }
+    });
+  }
+
+  void notifyNow() {
+    _notifyTimer?.cancel();
+    _notifyTimer = null;
+    _dirty = false;
+    notifyListeners();
+  }
+
+  void snack(String text, {MsgLevel level = MsgLevel.info}) {
+    final m = ScenarioMsg(level: level, text: text);
+    feed.add(m);
+    if (feed.length > 60) feed.removeAt(0);
+    lastSnack = m;
+    notifyNow();
+  }
+
+  // ─────────────────────────── bootstrap ───────────────────────────
+
+  bool _booted = false;
+
+  Future<void> bootstrap() async {
+    if (_booted) return;
+    _booted = true;
+    await _loadSettings();
+    if (Platform.isAndroid) _initShareIntent();
+    try {
+      Connectivity().onConnectivityChanged.listen((List<ConnectivityResult> _) => _mark());
+    } catch (_) {}
+  }
+
+  // ─────────────────────────── settings ───────────────────────────
+
+  Future<void> _loadSettings() async {
+    try {
+      final sp = await SharedPreferences.getInstance();
+      deviceName = sp.getString('pv-name') ?? NetUtils.hostName();
+      themeMode = _themeFrom(sp.getString('pv-theme') ?? 'system');
+      autoSave = sp.getBool('pv-autosave') ?? true;
+      final h = sp.getString('pv-hist');
+      if (h != null) {
+        final list = jsonDecode(h);
+        if (list is List) {
+          history = list
+              .map((e) => HistoryEntry.fromJson(Map<String, dynamic>.from(e as Map)))
+              .toList();
+        }
+      }
+    } catch (_) {
+      deviceName = NetUtils.hostName();
+    }
+  }
+
+  ThemeMode _themeFrom(String s) {
+    switch (s) {
+      case 'light':
+        return ThemeMode.light;
+      case 'dark':
+        return ThemeMode.dark;
+      default:
+        return ThemeMode.system;
+    }
+  }
+
+  String get _themeKey {
+    switch (themeMode) {
+      case ThemeMode.light:
+        return 'light';
+      case ThemeMode.dark:
+        return 'dark';
+      default:
+        return 'system';
+    }
+  }
+
+  Future<void> saveSettings() async {
+    try {
+      final sp = await SharedPreferences.getInstance();
+      await sp.setString('pv-name', deviceName);
+      await sp.setString('pv-theme', _themeKey);
+      await sp.setBool('pv-autosave', autoSave);
+    } catch (_) {}
+  }
+
+  void setDeviceName(String v) {
+    deviceName = v.trim().isEmpty ? NetUtils.hostName() : v.trim();
+    saveSettings();
+    snack('نام دستگاه ذخیره شد', level: MsgLevel.success);
+    notifyNow();
+  }
+
+  void setThemeMode(ThemeMode m) {
+    themeMode = m;
+    saveSettings();
+    notifyNow();
+  }
+
+  void setAutoSave(bool v) {
+    autoSave = v;
+    saveSettings();
+    notifyNow();
+  }
+
+  // ─────────────────────────── storage ───────────────────────────
+
+  Future<String> _receivedDir() async {
+    Directory base;
+    try {
+      if (Platform.isWindows) {
+        base = await getDownloadsDirectory() ?? await getApplicationDocumentsDirectory();
+      } else {
+        base = await getApplicationDocumentsDirectory();
+      }
+    } catch (_) {
+      base = await getApplicationDocumentsDirectory();
+    }
+    final dir = Directory('${base.path}${Platform.pathSeparator}Peyvand');
+    try {
+      if (!await dir.exists()) await dir.create(recursive: true);
+    } catch (_) {}
+    return dir.path;
+  }
+
+  // ─────────────────────────── hosting ───────────────────────────
+
+  void _resetHostData() {
+    server = null;
+    peers.clear();
+    tasks.clear();
+    received.clear();
+    hotspotMode = false;
+  }
+
+  Future<void> startHosting() async {
+    if (hostPhase == HostPhase.checking ||
+        hostPhase == HostPhase.wifi ||
+        hostPhase == HostPhase.hotspot ||
+        hostPhase == HostPhase.waitingHotspot ||
+        hostPhase == HostPhase.enablingHotspot) {
+      return;
+    }
+    _resetHostData();
+    hostPhase = HostPhase.checking;
+    notifyNow();
+    await Future<void>.delayed(const Duration(milliseconds: 700));
+    final ip = await NetUtils.pickLanIPv4();
+    if (ip != null) {
+      hotspotMode = false;
+      await _bindHost(ip);
+      return;
+    }
+    if (!Platform.isAndroid) {
+      hostPhase = HostPhase.noNetwork;
+      snack('هیچ شبکه‌ای پیدا نشد — کامپیوتر را به وای‌فای یا کابل شبکه وصل کنید', level: MsgLevel.error);
+      notifyNow();
+      return;
+    }
+    // Android without Wi-Fi → hotspot permission gate (UI shows the dialog)
+    hostPhase = HostPhase.waitingHotspot;
+    notifyNow();
+  }
+
+  Future<void> allowHotspot() async {
+    hostPhase = HostPhase.enablingHotspot;
+    notifyNow();
+    try {
+      const AndroidIntent(action: 'android.settings.WIRELESS_SETTINGS').launch();
+    } catch (_) {}
+    _startIfacePoll();
+  }
+
+  void denyHotspot() {
+    hostPhase = HostPhase.denied;
+    notifyNow();
+  }
+
+  void retryHotspot() {
+    hostPhase = HostPhase.waitingHotspot;
+    notifyNow();
+  }
+
+  void _startIfacePoll() {
+    _pollTimer?.cancel();
+    final deadline = DateTime.now().add(AppConst.ifacePollDeadline);
+    _pollTimer = Timer.periodic(AppConst.ifacePoll, (t) async {
+      final ip = await NetUtils.pickLanIPv4();
+      if (ip != null) {
+        t.cancel();
+        hotspotMode = true;
+        await _bindHost(ip);
+      } else if (DateTime.now().isAfter(deadline)) {
+        t.cancel();
+        hostPhase = HostPhase.denied;
+        snack('هیچ شبکه‌ای فعال نشد — هات‌اسپات را روشن کنید و دوباره تلاش کنید', level: MsgLevel.error);
+        notifyNow();
+      }
+    });
+  }
+
+  void setHotspotInfo(String ssid, String pass) {
+    hotspotSsidInput = ssid;
+    hotspotPassInput = pass;
+    notifyNow();
+  }
+
+  Future<void> _bindHost(String ip) async {
+    try {
+      final dir = await _receivedDir();
+      server = TransferServer(
+        name: deviceName,
+        token: genToken(),
+        receivedDir: dir,
+        ssid: hotspotSsidInput.trim(),
+        hotspotPass: hotspotPassInput.trim().isEmpty ? null : hotspotPassInput.trim(),
+        isPc: Platform.isWindows,
+      );
+      server!
+        ..onPeerConnected = (p) {
+          peers.add(p);
+          _resetIdle();
+          snack('${p.name} متصل شد', level: MsgLevel.success);
+          _autoConsumeShareQueueHost();
+          notifyNow();
+        }
+        ..onPeerDisconnected = (id) {
+          peers.removeWhere((x) => x.id == id);
+          snack('یک دستگاه از جلسه خارج شد');
+          notifyNow();
+        }
+        ..onTask = _upsertTask
+        ..onReceived = (f) {
+          received.add(f);
+          snack('${f.name} دریافت شد', level: MsgLevel.success);
+          notifyNow();
+        }
+        ..onLog = (String _) {};
+      await server!.start();
+      serverPort = server!.port;
+      advertiseIp = ip;
+      hostPhase = hotspotMode ? HostPhase.hotspot : HostPhase.wifi;
+      _resetIdle();
+      _startIdleWatch();
+      await _autoConsumeShareQueueHost();
+      if (hotspotMode) {
+        snack('هات‌اسپات فعال شد — رمز جلسه داخل کد است', level: MsgLevel.success);
+      } else {
+        snack('سرور آماده است — کد را به گیرنده‌ها نشان دهید', level: MsgLevel.success);
+      }
+      notifyNow();
+    } catch (e) {
+      hostPhase = HostPhase.noNetwork;
+      snack('شروع سرور ناموفق بود: $e', level: MsgLevel.error);
+      notifyNow();
+    }
+  }
+
+  Future<void> _autoConsumeShareQueueHost() async {
+    if (shareQueue.isEmpty || server == null) return;
+    final q = List<String>.from(shareQueue);
+    shareQueue.clear();
+    for (final p in q) {
+      try {
+        await server!.addShared(p);
+      } catch (_) {}
+    }
+    snack('${fa(q.length)} فایلِ اشتراک‌گذاری‌شده به فهرست ارسال اضافه شد');
+    notifyNow();
+  }
+
+  void _startIdleWatch() {
+    _idleTimer?.cancel();
+    _idleTimer = Timer.periodic(const Duration(seconds: 15), (t) {
+      if (!hotspotMode || server == null) return;
+      if (peers.isNotEmpty) {
+        _resetIdle();
+        return;
+      }
+      final idle = DateTime.now().difference(_idleSince ?? DateTime.now());
+      if (idle >= AppConst.hotspotIdleClose) {
+        t.cancel();
+        endHosting(autoClosed: true);
+      } else if (!_idleWarned && idle >= AppConst.hotspotIdleWarn) {
+        _idleWarned = true;
+        snack('هیچ گیرنده‌ای وصل نشد — اگر وصل نشود، جلسه به‌زودی خودکار بسته می‌شود', level: MsgLevel.warn);
+        notifyNow();
+      }
+    });
+  }
+
+  void _resetIdle() {
+    _idleSince = DateTime.now();
+    _idleWarned = false;
+  }
+
+  QrPayload? get qrPayload {
+    final s = server;
+    if (s == null) return null;
+    return QrPayload(
+      ssid: hotspotMode && hotspotSsidInput.trim().isNotEmpty ? hotspotSsidInput.trim() : '',
+      ip: advertiseIp,
+      port: serverPort,
+      token: s.token,
+      pass: hotspotMode && hotspotPassInput.trim().isNotEmpty ? hotspotPassInput.trim() : null,
+      isPc: Platform.isWindows,
+    );
+  }
+
+  String get qrData => qrPayload?.encode() ?? '';
+
+  Future<void> endHosting({bool autoClosed = false}) async {
+    _pollTimer?.cancel();
+    _idleTimer?.cancel();
+    _recordHistoryForHost();
+    final wasHot = hotspotMode;
+    await server?.close();
+    server = null;
+    peers.clear();
+    tasks.clear();
+    received.clear();
+    hotspotMode = false;
+    hostPhase = HostPhase.closed;
+    notifyNow();
+    if (autoClosed) {
+      snack('جلسه به‌دلیل بی‌استفاده‌بودن بسته شد — برای امنیت، هات‌اسپات را خاموش کنید', level: MsgLevel.warn);
+    } else if (wasHot) {
+      snack('سرور بسته شد — هات‌اسپات را خاموش کنید');
+    } else {
+      snack('سرور بسته شد');
+    }
+    notifyNow();
+  }
+
+  // ─────────────────────────── joining ───────────────────────────
+
+  Future<void> startJoining() async {
+    if (joinPhase == JoinPhase.connecting || joinPhase == JoinPhase.connected) return;
+    _resetJoinData();
+    joinError = null;
+    joinPhase = JoinPhase.checking;
+    notifyNow();
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+    final lan = await NetUtils.pickLanIPv4();
+    if (lan == null) {
+      joinPhase = JoinPhase.offline;
+      notifyNow();
+      return;
+    }
+    try {
+      final conns = await Connectivity().checkConnectivity();
+      final onLan = conns.contains(ConnectivityResult.wifi) || conns.contains(ConnectivityResult.ethernet);
+      if (!onLan && conns.contains(ConnectivityResult.mobile)) {
+        snack('شما با اینترنت موبایل وصل هستید — برای انتقال باید به وای‌فای یا هات‌اسپاتِ میزبان وصل شوید', level: MsgLevel.warn);
+      }
+    } catch (_) {}
+    joinPhase = JoinPhase.scanning;
+    notifyNow();
+  }
+
+  void resetJoin() {
+    _resetJoinData();
+    joinError = null;
+    joinPhase = JoinPhase.idle;
+    notifyNow();
+  }
+
+  void _resetJoinData() {
+    client = null;
+    pendingPayload = null;
+    remoteShared = <SharedFile>[];
+  }
+
+  Future<void> onQrScanned(String raw) async {
+    final payload = QrPayload.tryParse(raw);
+    if (payload == null) {
+      snack('این کد مالِ «پیوند» نیست — کد نمایش‌داده‌شده روی گوشی میزبان را اسکن کنید', level: MsgLevel.error);
+      return;
+    }
+    pendingPayload = payload;
+    await _connectPayload(payload);
+  }
+
+  Future<void> connectToDiscovery(DiscoveryHit hit) async {
+    pendingPayload = QrPayload(ssid: '', ip: hit.ip, port: hit.port, token: hit.token, isPc: true);
+    await _connectPayload(pendingPayload!);
+  }
+
+  Future<void> _connectPayload(QrPayload p) async {
+    joinPhase = JoinPhase.connecting;
+    joinError = null;
+    notifyNow();
+    try {
+      final dir = await _receivedDir();
+      final c = TransferClient(myName: deviceName, receivedDir: dir);
+      c
+        ..onSharedList = (l) {
+          remoteShared = l;
+          notifyNow();
+        }
+        ..onTask = _upsertTask
+        ..onClosed = _handleClientClosed;
+      client = c;
+      await c.connect(p.ip, p.port, p.token);
+      joinPhase = JoinPhase.connected;
+      snack('به ${c.serverName} وصل شدید', level: MsgLevel.success);
+      c.requestSharedList();
+      notifyNow();
+      await _autoConsumeShareQueueClient();
+    } catch (e) {
+      joinPhase = JoinPhase.failed;
+      joinError = _friendlyConnectError(e);
+      snack(joinError!, level: MsgLevel.error);
+      notifyNow();
+    }
+  }
+
+  String _friendlyConnectError(Object e) {
+    final s = e.toString();
+    if (s.contains('invalid_token')) {
+      return 'رمز جلسه معتبر نیست — کد قدیمی است؛ از میزبان کد تازه بگیرید';
+    }
+    if (s.contains('session_full')) {
+      return 'ظرفیت جلسهٔ میزبان پر است — چند لحظه بعد تلاش کنید';
+    }
+    if (e is TimeoutException) {
+      return 'میزبان پاسخ نداد — مطمئن شوید جلسهٔ میزبان باز است';
+    }
+    if (e is SocketException) {
+      return 'اتصال ممکن نشد — هر دو دستگاه باید روی یک شبکه باشند و جلسهٔ میزبان باز باشد';
+    }
+    return 'اتصال ناموفق بود — دوباره تلاش کنید';
+  }
+
+  void _handleClientClosed(String reason) {
+    if (joinPhase != JoinPhase.connected) return;
+    _recordHistoryForClient();
+    client = null;
+    joinPhase = JoinPhase.failed;
+    joinError = reason;
+    snack(reason, level: MsgLevel.warn);
+    notifyNow();
+  }
+
+  Future<void> _autoConsumeShareQueueClient() async {
+    if (shareQueue.isEmpty || client == null) return;
+    final q = List<String>.from(shareQueue);
+    shareQueue.clear();
+    snack('در حال ارسال ${fa(q.length)} فایلِ اشتراک‌گذاری‌شده…');
+    for (final p in q) {
+      try {
+        await client!.sendFile(p);
+      } catch (_) {}
+    }
+    snack('ارسال فایل‌های اشتراک‌گذاری‌شده تمام شد', level: MsgLevel.success);
+    notifyNow();
+  }
+
+  Future<void> leaveClientSession() async {
+    _recordHistoryForClient();
+    client?.disconnect();
+    client = null;
+    remoteShared = <SharedFile>[];
+    joinPhase = JoinPhase.idle;
+    tasks.clear();
+    snack('اتصال به میزبان پایان یافت');
+    notifyNow();
+  }
+
+  // ─────────────────────────── transfers ───────────────────────────
+
+  bool get inSession => server != null || (client?.connected ?? false);
+
+  void _upsertTask(TransferTask t) {
+    final i = tasks.indexWhere((x) => x.tid == t.tid);
+    if (i >= 0) {
+      tasks[i] = t;
+    } else {
+      tasks.add(t);
+    }
+    _mark();
+  }
+
+  Future<void> pickAndAddFiles() async {
+    if (!inSession) return;
+    try {
+      final res = await FilePicker.platform.pickFiles(allowMultiple: true, type: FileType.any);
+      final paths = res?.paths.whereType<String>().toList() ?? const <String>[];
+      if (paths.isEmpty) return;
+      if (server != null) {
+        for (final p in paths) {
+          try {
+            await server!.addShared(p);
+          } catch (_) {}
+        }
+        snack('${fa(paths.length)} فایل به فهرست ارسال اضافه شد');
+      } else if (client != null && client!.connected) {
+        for (final p in paths) {
+          unawaited(client!.sendFile(p));
+        }
+        snack('ارسال ${fa(paths.length)} فایل آغاز شد');
+      }
+      notifyNow();
+    } catch (_) {
+      snack('انتخاب فایل ناموفق بود', level: MsgLevel.error);
+    }
+  }
+
+  /// Host-side flow used by the big CTA: pick files, add them to the shared
+  /// list and push them to every connected receiver at once.
+  Future<void> hostSendFlow() async {
+    if (server == null) return;
+    try {
+      final res = await FilePicker.platform.pickFiles(allowMultiple: true, type: FileType.any);
+      final paths = res?.paths.whereType<String>().toList() ?? const <String>[];
+      if (paths.isEmpty) {
+        if (server!.shared.isNotEmpty && peers.isNotEmpty) {
+          sendSharedToAll();
+        }
+        return;
+      }
+      final added = <SharedFile>[];
+      for (final p in paths) {
+        try {
+          added.add(await server!.addShared(p));
+        } catch (_) {}
+      }
+      if (added.isNotEmpty && peers.isNotEmpty) {
+        server!.pushSharedToAll(added);
+        snack('ارسال ${fa(added.length)} فایل به ${fa(peers.length)} گیرنده آغاز شد', level: MsgLevel.success);
+      } else if (added.isNotEmpty) {
+        snack('${fa(added.length)} فایل به فهرست اضافه شد — منتظر گیرنده');
+      }
+      notifyNow();
+    } catch (_) {
+      snack('انتخاب فایل ناموفق بود', level: MsgLevel.error);
+    }
+  }
+
+  /// Manual (advanced) connection without a QR code.
+  Future<void> connectManual(String ip, int port, String token) async {
+    pendingPayload = QrPayload(ssid: '', ip: ip, port: port, token: token);
+    await _connectPayload(pendingPayload!);
+  }
+
+  void cancelTask(TransferTask task) {
+    if (task.status == TaskStatus.active || task.status == TaskStatus.queued) {
+      task.cancel();
+      if (client != null) client!.cancelTask(task);
+      snack('انتقال ${task.fileName} لغو شد');
+      notifyNow();
+    }
+  }
+
+  void sendSharedToAll() {
+    if (server == null || peers.isEmpty) return;
+    final files = List<SharedFile>.from(server!.shared);
+    if (files.isEmpty) return;
+    server!.pushSharedToAll(files);
+    snack('ارسال به ${fa(peers.length)} گیرنده آغاز شد');
+    notifyNow();
+  }
+
+  void sendSharedToPeer(PeerInfo peer) {
+    if (server == null) return;
+    final files = List<SharedFile>.from(server!.shared);
+    if (files.isEmpty) return;
+    server!.pushSharedToPeer(peer.id, files);
+    snack('ارسال به ${peer.name} آغاز شد');
+    notifyNow();
+  }
+
+  Future<void> fetchRemote(SharedFile sf) async {
+    if (client == null || !client!.connected) return;
+    try {
+      await client!.fetchFile(sf);
+    } catch (_) {
+      snack('دریافت فایل ناموفق بود', level: MsgLevel.error);
+    }
+  }
+
+  Future<void> shareBackReceived(ReceivedFile f) async {
+    if (server == null) return;
+    try {
+      await server!.addShared(f.path);
+      snack('${f.name} به فهرست ارسال اضافه شد');
+      notifyNow();
+    } catch (_) {}
+  }
+
+  // ─────────────────────────── discovery (desktop) ───────────────────────────
+
+  Future<List<DiscoveryHit>> scanLan() async {
+    final ip = advertiseIp.isNotEmpty ? advertiseIp : await NetUtils.pickLanIPv4();
+    return discovery.scan(excludeIp: ip);
+  }
+
+  // ─────────────────────────── share intent ───────────────────────────
+
+  void _initShareIntent() {
+    try {
+      ReceiveSharingIntent.instance.getMediaStream().listen(
+        (List<SharedMediaFile> media) => _onSharedMedia(media),
+        onError: (Object _) {},
+      );
+      ReceiveSharingIntent.instance
+          .getInitialMedia()
+          .then((List<SharedMediaFile> media) => _onSharedMedia(media))
+          .catchError((Object _) {});
+    } catch (_) {}
+  }
+
+  void _onSharedMedia(List<SharedMediaFile> media) {
+    final paths = <String>[];
+    for (final m in media) {
+      final p = m.path;
+      if (p.isNotEmpty) paths.add(p);
+    }
+    if (paths.isEmpty) return;
+    shareQueue.addAll(paths);
+    snack('${fa(paths.length)} فایل از اشتراک‌گذاری اندروید رسید — آمادهٔ ارسال', level: MsgLevel.success);
+    notifyNow();
+  }
+
+  // ─────────────────────────── history ───────────────────────────
+
+  Future<void> saveHistory() async {
+    try {
+      final sp = await SharedPreferences.getInstance();
+      await sp.setString('pv-hist', jsonEncode(history.map((h) => h.toJson()).toList()));
+    } catch (_) {}
+  }
+
+  void clearHistory() {
+    history.clear();
+    saveHistory();
+    snack('تاریخچه پاک شد');
+    notifyNow();
+  }
+
+  void _recordHistoryForHost() {
+    final byPeer = <String, List<TransferTask>>{};
+    for (final t in tasks) {
+      if (t.status == TaskStatus.done) {
+        byPeer.putIfAbsent(t.peerName, () => <TransferTask>[]).add(t);
+      }
+    }
+    for (final e in byPeer.entries) {
+      final send = e.value.where((t) => t.direction == TaskDir.outgoing).length;
+      final recv = e.value.where((t) => t.direction == TaskDir.incoming).length;
+      final bytes = e.value.fold<int>(0, (a, t) => a + t.doneBytes);
+      history.add(HistoryEntry(
+        id: genTid(),
+        device: e.key,
+        dir: send > 0 && recv > 0 ? HistDir.both : (send > 0 ? HistDir.send : HistDir.recv),
+        files: e.value.length,
+        bytes: bytes,
+        at: DateTime.now(),
+      ));
+    }
+    saveHistory();
+  }
+
+  void _recordHistoryForClient() {
+    final done = tasks.where((t) => t.status == TaskStatus.done).toList();
+    if (done.isEmpty) return;
+    final send = done.where((t) => t.direction == TaskDir.outgoing).length;
+    final recv = done.where((t) => t.direction == TaskDir.incoming).length;
+    final bytes = done.fold<int>(0, (a, t) => a + t.doneBytes);
+    history.add(HistoryEntry(
+      id: genTid(),
+      device: serverNameLabel,
+      dir: send > 0 && recv > 0 ? HistDir.both : (send > 0 ? HistDir.send : HistDir.recv),
+      files: done.length,
+      bytes: bytes,
+      at: DateTime.now(),
+    ));
+    saveHistory();
+  }
+
+  String get serverNameLabel {
+    final c = client;
+    if (c != null && c.serverName.isNotEmpty) return c.serverName;
+    return pendingPayload?.isPc == true ? 'کامپیوتر ویندوز' : 'میزبان';
+  }
+}
