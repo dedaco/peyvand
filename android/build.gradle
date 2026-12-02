@@ -45,10 +45,15 @@ subprojects {
         // already sets Java/Kotlin targets consistently (both 1.8).
         def isFlutterModule = subproject.plugins.hasPlugin('dev.flutter.flutter-gradle-plugin')
         if (hasKotlin && !isFlutterModule) {
-            def kotlinTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_1_8
-            if (subproject.name == 'mobile_scanner') {
-                kotlinTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
-            }
+            // Java target declared in each pinned plugin's own
+            // android/build.gradle; everything else defaults to 1.8.
+            def pluginJavaTargets = [
+                mobile_scanner           : '17', // mobile_scanner 6.0.11
+                shared_preferences_android: '11', // shared_preferences_android 2.4.11
+            ]
+            def javaVer = pluginJavaTargets.get(subproject.name, '1.8')
+            def kotlinTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.valueOf(
+                    'JVM_' + javaVer.replace('.', '_'))
             subproject.kotlin {
                 compilerOptions {
                     jvmTarget = kotlinTarget
