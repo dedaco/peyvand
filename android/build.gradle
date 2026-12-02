@@ -9,23 +9,29 @@ rootProject.buildDir = "../build"
 subprojects {
     project.buildDir = "${rootProject.buildDir}/${project.name}"
 }
-subprojects {
-    project.evaluationDependsOn(":app")
-}
 
-// Keep the Kotlin JVM target of every plugin module aligned with the Java
-// target declared in the same module. Newer Kotlin Gradle plugins otherwise
-// default to the toolchain JVM (17) and break modules that compile Java 1.8.
+// Align the Kotlin JVM target of every Android module with the Java target
+// declared in that same module. Kotlin Gradle plugin 2.x otherwise defaults
+// to the toolchain JVM (17) and breaks modules that compile Java 1.8
+// (e.g. receive_sharing_intent: "jvm target compatibility" error).
+// NOTE: this hook must be registered BEFORE evaluationDependsOn(":app")
+// below — that call evaluates :app immediately, and afterEvaluate cannot be
+// attached to a project that has already been evaluated.
 subprojects {
     afterEvaluate { subproject ->
-        if (subproject.hasProperty('android') &&
-                subproject.plugins.hasPlugin('org.jetbrains.kotlin.android')) {
+        def hasKotlin = subproject.plugins.hasPlugin('org.jetbrains.kotlin.android') ||
+                subproject.plugins.hasPlugin('kotlin-android')
+        if (subproject.hasProperty('android') && hasKotlin) {
             def javaTarget = subproject.android.compileOptions.targetCompatibility
             subproject.android.kotlinOptions {
                 jvmTarget = javaTarget
             }
         }
     }
+}
+
+subprojects {
+    project.evaluationDependsOn(":app")
 }
 
 tasks.register("clean", Delete) {

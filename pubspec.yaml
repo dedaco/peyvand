@@ -12,7 +12,10 @@ dependencies:
 
   # crypto transport (pure Dart, works on Android + Windows)
   cryptography: ^2.7.0
-  cryptography_flutter: ^2.3.0
+  # 2.3.1-2.3.4 are broken (use @internal without importing package:meta —
+  # fails the Dart kernel compile on Windows desktop). 2.3.0 is the last good
+  # release and works with cryptography ^2.5.0.
+  cryptography_flutter: 2.3.0
 
   # QR
   qr_flutter: ^4.1.0
