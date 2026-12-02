@@ -22,6 +22,21 @@ subprojects {
 // own settings. NOTE: registered BEFORE evaluationDependsOn(":app") below —
 // that call evaluates :app immediately, and afterEvaluate cannot be
 // attached to a project that has already been evaluated.
+// Kotlin/Java JVM-target alignment for plugin modules. Plugins disagree on
+// the Java target they declare and Kotlin Gradle plugin 2.x defaults Kotlin
+// to the toolchain JVM (17) unless a module sets it itself — any divergence
+// fails the build with "Inconsistent JVM-target compatibility". Reading each
+// module's compileOptions here is impossible (AGP finalizes them only after
+// this hook runs), so the Java target each pinned plugin version declares is
+// taken from its own android/build.gradle: mobile_scanner 6.0.11 declares
+// Java 17, every other plugin declares or defaults to Java 1.8 (validated by
+// the first CI run, where all modules but mobile_scanner passed target
+// validation under Kotlin 1.8). The write must go through the new
+// compilerOptions API — KGP 2.x ignores legacy kotlinOptions writes made
+// from a parent script — and an afterEvaluate write wins over the module's
+// own settings. NOTE: registered BEFORE evaluationDependsOn(":app") below —
+// that call evaluates :app immediately, and afterEvaluate cannot be
+// attached to a project that has already been evaluated.
 subprojects {
     afterEvaluate { subproject ->
         def hasKotlin = subproject.plugins.hasPlugin('org.jetbrains.kotlin.android') ||
@@ -29,27 +44,15 @@ subprojects {
         // Skip the Flutter app module: it finalizes compileOptions lazily and
         // already sets Java/Kotlin targets consistently (both 1.8).
         def isFlutterModule = subproject.plugins.hasPlugin('dev.flutter.flutter-gradle-plugin')
-        if (hasKotlin && !isFlutterModule && subproject.hasProperty('android')) {
-            try {
-                // JavaVersion -> JvmTarget directly: JvmTarget.fromTarget() is
-                // a companion method without @JvmStatic and is not callable
-                // from a Groovy parent script.
-                def kotlinTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_1_8
-                def javaTarget = subproject.android.compileOptions.targetCompatibility
-                if (javaTarget == JavaVersion.VERSION_11) {
-                    kotlinTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11
-                } else if (javaTarget == JavaVersion.VERSION_17) {
-                    kotlinTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
-                } else if (javaTarget == JavaVersion.VERSION_21) {
-                    kotlinTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21
+        if (hasKotlin && !isFlutterModule) {
+            def kotlinTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_1_8
+            if (subproject.name == 'mobile_scanner') {
+                kotlinTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+            }
+            subproject.kotlin {
+                compilerOptions {
+                    jvmTarget = kotlinTarget
                 }
-                subproject.kotlin {
-                    compilerOptions {
-                        jvmTarget = kotlinTarget
-                    }
-                }
-            } catch (Exception e) {
-                println "jvmTarget align skipped for ${subproject.name}: ${e.class.simpleName} ${e.message}"
             }
         }
     }
