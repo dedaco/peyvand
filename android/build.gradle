@@ -13,6 +13,21 @@ subprojects {
     project.evaluationDependsOn(":app")
 }
 
+// Keep the Kotlin JVM target of every plugin module aligned with the Java
+// target declared in the same module. Newer Kotlin Gradle plugins otherwise
+// default to the toolchain JVM (17) and break modules that compile Java 1.8.
+subprojects {
+    afterEvaluate { subproject ->
+        if (subproject.hasProperty('android') &&
+                subproject.plugins.hasPlugin('org.jetbrains.kotlin.android')) {
+            def javaTarget = subproject.android.compileOptions.targetCompatibility
+            subproject.android.kotlinOptions {
+                jvmTarget = javaTarget
+            }
+        }
+    }
+}
+
 tasks.register("clean", Delete) {
     delete rootProject.buildDir
 }
