@@ -21,10 +21,18 @@ subprojects {
     afterEvaluate { subproject ->
         def hasKotlin = subproject.plugins.hasPlugin('org.jetbrains.kotlin.android') ||
                 subproject.plugins.hasPlugin('kotlin-android')
-        if (subproject.hasProperty('android') && hasKotlin) {
-            def javaTarget = subproject.android.compileOptions.targetCompatibility
-            subproject.android.kotlinOptions {
-                jvmTarget = javaTarget
+        // Skip the Flutter app module: the Flutter Gradle plugin finalizes
+        // compileOptions lazily (reading them here throws "not yet
+        // finalized"), and it already sets Java/Kotlin targets consistently.
+        def isFlutterModule = subproject.plugins.hasPlugin('dev.flutter.flutter-gradle-plugin')
+        if (subproject.hasProperty('android') && hasKotlin && !isFlutterModule) {
+            try {
+                def javaTarget = subproject.android.compileOptions.targetCompatibility
+                subproject.android.kotlinOptions {
+                    jvmTarget = javaTarget
+                }
+            } catch (Exception ignored) {
+                // compileOptions not finalized for this module — leave as is
             }
         }
     }
