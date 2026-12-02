@@ -31,15 +31,25 @@ subprojects {
         def isFlutterModule = subproject.plugins.hasPlugin('dev.flutter.flutter-gradle-plugin')
         if (hasKotlin && !isFlutterModule && subproject.hasProperty('android')) {
             try {
+                // JavaVersion -> JvmTarget directly: JvmTarget.fromTarget() is
+                // a companion method without @JvmStatic and is not callable
+                // from a Groovy parent script.
+                def kotlinTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_1_8
                 def javaTarget = subproject.android.compileOptions.targetCompatibility
+                if (javaTarget == JavaVersion.VERSION_11) {
+                    kotlinTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11
+                } else if (javaTarget == JavaVersion.VERSION_17) {
+                    kotlinTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+                } else if (javaTarget == JavaVersion.VERSION_21) {
+                    kotlinTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21
+                }
                 subproject.kotlin {
                     compilerOptions {
-                        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.fromTarget(
-                                javaTarget.toString())
+                        jvmTarget = kotlinTarget
                     }
                 }
-            } catch (Exception ignored) {
-                // could not read this module's Java target — leave as is
+            } catch (Exception e) {
+                println "jvmTarget align skipped for ${subproject.name}: ${e.class.simpleName} ${e.message}"
             }
         }
     }
