@@ -10,28 +10,28 @@ subprojects {
     project.buildDir = "${rootProject.buildDir}/${project.name}"
 }
 
-// Align every Android module's Java target with Kotlin's. Kotlin Gradle
-// plugin 2.x compiles with the toolchain JVM target (17 on our CI) while
-// several plugins still declare Java 1.8 — the mismatch fails their Kotlin
-// compile task (receive_sharing_intent). Force the Java side to 17 so both
-// sides agree; the CI pins Temurin JDK 17. The deprecated kotlinOptions DSL
-// cannot be used here: KGP 2.x no longer applies it to compile tasks.
-// NOTE: registered BEFORE evaluationDependsOn(":app") below — that call
-// evaluates :app immediately, and afterEvaluate cannot be attached to a
+// Kotlin/Java JVM-target alignment for plugin modules. Every plugin used by
+// this app declares Java 1.8 (validated by the first CI run), but under
+// Kotlin Gradle plugin 2.x the Kotlin compile tasks default to the toolchain
+// JVM (17) unless the module sets it itself — the divergence fails the build
+// with "Inconsistent JVM-target compatibility". Pin Kotlin to 1.8 for every
+// non-Flutter module so both sides agree. This must go through the new
+// compilerOptions API: KGP 2.x ignores legacy kotlinOptions writes made from
+// a parent script, and an afterEvaluate write wins over the module's own
+// settings. NOTE: registered BEFORE evaluationDependsOn(":app") below — that
+// call evaluates :app immediately, and afterEvaluate cannot be attached to a
 // project that has already been evaluated.
 subprojects {
     afterEvaluate { subproject ->
         def hasKotlin = subproject.plugins.hasPlugin('org.jetbrains.kotlin.android') ||
                 subproject.plugins.hasPlugin('kotlin-android')
-        // Skip the Flutter app module: the Flutter Gradle plugin finalizes
-        // compileOptions lazily (reading them here throws "not yet
-        // finalized"), and it already sets Java/Kotlin targets consistently.
+        // Skip the Flutter app module: it finalizes compileOptions lazily and
+        // already sets Java/Kotlin targets consistently (both 1.8).
         def isFlutterModule = subproject.plugins.hasPlugin('dev.flutter.flutter-gradle-plugin')
-        if (subproject.hasProperty('android') && hasKotlin && !isFlutterModule) {
-            subproject.android {
-                compileOptions {
-                    sourceCompatibility JavaVersion.VERSION_17
-                    targetCompatibility JavaVersion.VERSION_17
+        if (hasKotlin && !isFlutterModule) {
+            subproject.kotlin {
+                compilerOptions {
+                    jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_1_8
                 }
             }
         }
