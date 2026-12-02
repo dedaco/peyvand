@@ -42,6 +42,20 @@ subprojects {
     project.evaluationDependsOn(":app")
 }
 
+// cryptography_flutter 2.3.0 predates the AGP 8 namespace requirement (its
+// AndroidManifest still declares package="dev.dint.cryptography_flutter").
+// Inject the namespace that upstream itself uses in newer releases, right
+// after the library plugin is applied and before variants are created.
+subprojects {
+    if (name == 'cryptography_flutter') {
+        plugins.withId('com.android.library') {
+            android {
+                namespace = 'dev.dint.cryptography_flutter'
+            }
+        }
+    }
+}
+
 tasks.register("clean", Delete) {
     delete rootProject.buildDir
 }
