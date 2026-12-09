@@ -1,7 +1,6 @@
 package com.peyvandapp.peyvand
 
 import android.content.Context
-import android.net.wifi.SoftApConfiguration
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
@@ -44,56 +43,25 @@ class MainActivity : FlutterActivity() {
         // consumed exactly once, on the first callback we get
         var answered = false
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                // custom SSID + password so the QR code can carry them
-                val ssid = "Peyvand-" + randomToken(4)
-                val pass = randomToken(10)
-                val config = SoftApConfiguration.Builder()
-                    .setSsid(ssid)
-                    .setPassphrase(pass, SoftApConfiguration.SECURITY_TYPE_WPA2_PSK)
-                    .build()
-                wm.startLocalOnlyHotspot(config, handler, object : WifiManager.LocalOnlyHotspotCallback() {
-                    override fun onStarted(reservation: WifiManager.LocalOnlyHotspotReservation) {
-                        hotspotReservation = reservation
-                        if (!answered) {
-                            answered = true
-                            result.success(mapOf("ssid" to ssid, "pass" to pass))
-                        }
+            // The 2-arg overload is API 26+ and compiles everywhere; the system
+            // picks the SSID/password, which we read back from the reservation.
+            wm.startLocalOnlyHotspot(object : WifiManager.LocalOnlyHotspotCallback() {
+                override fun onStarted(reservation: WifiManager.LocalOnlyHotspotReservation) {
+                    hotspotReservation = reservation
+                    if (!answered) {
+                        answered = true
+                        val (ssid, pass) = readReservationCredentials(reservation)
+                        result.success(mapOf("ssid" to ssid, "pass" to pass))
                     }
+                }
 
-                    override fun onFailed(reason: Int) {
-                        if (!answered) {
-                            answered = true
-                            result.error("hotspot_failed", "callback failed: $reason", null)
-                        }
+                override fun onFailed(reason: Int) {
+                    if (!answered) {
+                        answered = true
+                        result.error("hotspot_failed", "callback failed: $reason", null)
                     }
-                })
-            } else {
-                // API 26..29: system-generated SSID/password, read back from the reservation
-                wm.startLocalOnlyHotspot(object : WifiManager.LocalOnlyHotspotCallback() {
-                    override fun onStarted(reservation: WifiManager.LocalOnlyHotspotReservation) {
-                        hotspotReservation = reservation
-                        var ssid = ""
-                        var pass = ""
-                        try {
-                            val cfg = reservation.wifiConfiguration
-                            ssid = cfg?.SSID?.trim('"') ?: ""
-                            pass = cfg?.preSharedKey?.trim('"') ?: ""
-                        } catch (_: Exception) {}
-                        if (!answered) {
-                            answered = true
-                            result.success(mapOf("ssid" to ssid, "pass" to pass))
-                        }
-                    }
-
-                    override fun onFailed(reason: Int) {
-                        if (!answered) {
-                            answered = true
-                            result.error("hotspot_failed", "callback failed: $reason", null)
-                        }
-                    }
-                }, handler)
-            }
+                }
+            }, handler)
         } catch (e: Exception) {
             if (!answered) {
                 answered = true
@@ -102,19 +70,36 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    /** SSID/password of the system-generated local AP across API levels. */
+    @Suppress("DEPRECATION")
+    private fun readReservationCredentials(
+        reservation: WifiManager.LocalOnlyHotspotReservation,
+    ): Pair<String, String> {
+        var ssid = ""
+        var pass = ""
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val cfg = reservation.softApConfiguration
+                ssid = (cfg.ssid ?: "").trim('"')
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pass = (cfg.passphrase ?: "")
+                }
+            }
+            if (ssid.isEmpty() || pass.isEmpty()) {
+                // API 26..32: legacy WifiConfiguration still carries both values
+                val legacy = reservation.wifiConfiguration
+                if (ssid.isEmpty()) ssid = (legacy?.SSID ?: "").trim('"')
+                if (pass.isEmpty()) pass = (legacy?.preSharedKey ?: "").trim('"')
+            }
+        } catch (_: Exception) {}
+        return ssid to pass
+    }
+
     private fun stopHotspotInternal() {
         try {
             hotspotReservation?.close()
         } catch (_: Exception) {}
         hotspotReservation = null
-    }
-
-    private fun randomToken(len: Int): String {
-        val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-        var out = ""
-        val rnd = java.security.SecureRandom()
-        for (i in 0 until len) out += chars[rnd.nextInt(chars.length)]
-        return out
     }
 
     override fun onDestroy() {
