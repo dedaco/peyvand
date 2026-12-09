@@ -6,7 +6,9 @@ import 'package:android_intent_plus/android_intent.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -72,6 +74,19 @@ class SessionController extends ChangeNotifier {
 
   final DiscoveryService discovery = DiscoveryService();
 
+  // ── native helpers & storage state ──
+  static const MethodChannel _native = MethodChannel('peyvand/native');
+  int? _sdkInt;
+
+  /// true when received files land in the public Download/Peyvand folder
+  bool storageOnPublicDir = false;
+
+  /// actual folder used for received files (shown in the UI)
+  String receiveDirPath = '';
+
+  /// hotspot was started by the app itself (LocalOnlyHotspot)
+  bool hotspotAuto = false;
+
   // ── throttled notifications ──
   bool _dirty = false;
   Timer? _notifyTimer;
@@ -133,6 +148,16 @@ class SessionController extends ChangeNotifier {
               .toList();
         }
       }
+      final r = sp.getString('pv-received');
+      if (r != null) {
+        final list = jsonDecode(r);
+        if (list is List) {
+          received.addAll(list
+              .whereType<Map>()
+              .map((e) => ReceivedFile.fromJson(Map<String, dynamic>.from(e)))
+              .toList());
+        }
+      }
     } catch (_) {
       deviceName = NetUtils.hostName();
     }
@@ -190,22 +215,112 @@ class SessionController extends ChangeNotifier {
 
   // ─────────────────────────── storage ───────────────────────────
 
+  /// Android SDK version (0 when unavailable / not Android).
+  Future<int> get sdkInt async {
+    final cached = _sdkInt;
+    if (cached != null) return cached;
+    var v = 0;
+    if (Platform.isAndroid) {
+      try {
+        v = await _native.invokeMethod<int>('getSdkInt') ?? 0;
+      } catch (_) {
+        v = 0;
+      }
+    }
+    _sdkInt = v;
+    return v;
+  }
+
+  /// Android 10 and below need WRITE_EXTERNAL_STORAGE, Android 11+ needs the
+  /// "All files access" special permission to write into the public Download
+  /// folder with plain file APIs.
+  Future<bool> ensureStorageAccess() async {
+    if (!Platform.isAndroid) return true;
+    try {
+      final sdk = await sdkInt;
+      if (sdk >= 30) {
+        if (await Permission.manageExternalStorage.isGranted) return true;
+        final st = await Permission.manageExternalStorage.request();
+        return st.isGranted;
+      }
+      if (await Permission.storage.isGranted) return true;
+      final st = await Permission.storage.request();
+      return st.isGranted;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<String> _receivedDir() async {
     Directory base;
-    try {
-      if (Platform.isWindows) {
+    if (Platform.isWindows) {
+      try {
         base = await getDownloadsDirectory() ?? await getApplicationDocumentsDirectory();
-      } else {
+      } catch (_) {
         base = await getApplicationDocumentsDirectory();
       }
-    } catch (_) {
+    } else if (Platform.isAndroid) {
+      // first choice: a user-visible folder inside the public Downloads
+      final ok = await ensureStorageAccess();
+      if (ok) {
+        final pub = Directory('/storage/emulated/0/Download/Peyvand');
+        try {
+          if (!await pub.exists()) await pub.create(recursive: true);
+          // verify we can really write here (scoped-storage quirks)
+          final probe = File('${pub.path}${Platform.pathSeparator}.peyvand-check');
+          await probe.writeAsString('ok');
+          try {
+            await probe.delete();
+          } catch (_) {}
+          storageOnPublicDir = true;
+          receiveDirPath = pub.path;
+          return pub.path;
+        } catch (_) {}
+      }
+      // fallback: app-private storage (invisible to file managers)
+      try {
+        base = await getApplicationDocumentsDirectory();
+      } catch (_) {
+        base = await getApplicationSupportDirectory();
+      }
+      final dir = Directory('${base.path}${Platform.pathSeparator}Peyvand');
+      try {
+        if (!await dir.exists()) await dir.create(recursive: true);
+      } catch (_) {}
+      storageOnPublicDir = false;
+      receiveDirPath = dir.path;
+      return dir.path;
+    } else {
       base = await getApplicationDocumentsDirectory();
     }
     final dir = Directory('${base.path}${Platform.pathSeparator}Peyvand');
     try {
       if (!await dir.exists()) await dir.create(recursive: true);
     } catch (_) {}
+    receiveDirPath = dir.path;
+    storageOnPublicDir = Platform.isWindows;
     return dir.path;
+  }
+
+  /// Appends a completed download to the on-screen list and persists it
+  /// (keeps the last 300 entries).
+  Future<void> _recordReceived(ReceivedFile f) async {
+    received.add(f);
+    if (received.length > 300) received.removeAt(0);
+    try {
+      final sp = await SharedPreferences.getInstance();
+      await sp.setString('pv-received', jsonEncode(received.map((x) => x.toJson()).toList()));
+    } catch (_) {}
+    final where = storageOnPublicDir ? ' (Download/Peyvand)' : '';
+    snack('${f.name} دریافت شد$where', level: MsgLevel.success);
+    notifyNow();
+  }
+
+  /// Copies a received file's full path to the clipboard.
+  void copyReceivedPath(ReceivedFile f) {
+    Clipboard.setData(ClipboardData(text: f.path));
+    snack('مسیر فایل کپی شد');
+    notifyNow();
   }
 
   // ─────────────────────────── hosting ───────────────────────────
@@ -214,7 +329,6 @@ class SessionController extends ChangeNotifier {
     server = null;
     peers.clear();
     tasks.clear();
-    received.clear();
     hotspotMode = false;
   }
 
@@ -250,10 +364,57 @@ class SessionController extends ChangeNotifier {
   Future<void> allowHotspot() async {
     hostPhase = HostPhase.enablingHotspot;
     notifyNow();
+    // first try building the access point from inside the app (Android 8+)
+    if (await _startAutoHotspot()) {
+      hotspotMode = true;
+      _startIfacePoll();
+      return;
+    }
+    // fallback: ask the user to switch the hotspot on in the Wi-Fi settings
     try {
       const AndroidIntent(action: 'android.settings.WIRELESS_SETTINGS').launch();
     } catch (_) {}
     _startIfacePoll();
+  }
+
+  /// Starts a local-only access point without leaving the app. Returns false
+  /// when the device/OS/permissions don't allow it (manual fallback used).
+  Future<bool> _startAutoHotspot() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      final sdk = await sdkInt;
+      if (sdk < 26) return false;
+      // startLocalOnlyHotspot needs nearby-devices (13+) or location (9..12L)
+      if (sdk >= 33) {
+        if (!(await Permission.nearbyWifiDevices.isGranted)) {
+          final st = await Permission.nearbyWifiDevices.request();
+          if (!st.isGranted) return false;
+        }
+      } else {
+        if (!(await Permission.locationWhenInUse.isGranted)) {
+          final st = await Permission.locationWhenInUse.request();
+          if (!st.isGranted) return false;
+        }
+      }
+      final res = await _native.invokeMethod<Map<Object?, Object?>>('startLocalOnlyHotspot');
+      final ssid = res?['ssid']?.toString() ?? '';
+      final pass = res?['pass']?.toString() ?? '';
+      if (ssid.isEmpty) return false;
+      hotspotSsidInput = ssid;
+      hotspotPassInput = pass;
+      hotspotAuto = true;
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _stopAutoHotspot() async {
+    if (!hotspotAuto) return;
+    hotspotAuto = false;
+    try {
+      await _native.invokeMethod('stopLocalOnlyHotspot');
+    } catch (_) {}
   }
 
   void denyHotspot() {
@@ -315,11 +476,7 @@ class SessionController extends ChangeNotifier {
           notifyNow();
         }
         ..onTask = _upsertTask
-        ..onReceived = (f) {
-          received.add(f);
-          snack('${f.name} دریافت شد', level: MsgLevel.success);
-          notifyNow();
-        }
+        ..onReceived = _recordReceived
         ..onLog = (String _) {};
       await server!.start();
       serverPort = server!.port;
@@ -400,10 +557,10 @@ class SessionController extends ChangeNotifier {
     _recordHistoryForHost();
     final wasHot = hotspotMode;
     await server?.close();
+    await _stopAutoHotspot();
     server = null;
     peers.clear();
     tasks.clear();
-    received.clear();
     hotspotMode = false;
     hostPhase = HostPhase.closed;
     notifyNow();
@@ -484,6 +641,7 @@ class SessionController extends ChangeNotifier {
           notifyNow();
         }
         ..onTask = _upsertTask
+        ..onReceived = _recordReceived
         ..onClosed = _handleClientClosed;
       client = c;
       await c.connect(p.ip, p.port, p.token);

@@ -5,6 +5,7 @@ import '../../core/models.dart';
 import '../../core/theme.dart';
 import '../../services/session_controller.dart';
 import '../../ui/widgets/common.dart';
+import 'received_screen.dart';
 
 class HostScreen extends StatefulWidget {
   const HostScreen({super.key});
@@ -45,7 +46,7 @@ class _HostScreenState extends State<HostScreen> {
           ],
         ),
         content: Text(
-          'وای‌فای مشترکی پیدا نشد؛ «پیوند» می‌خواهد از هات‌اسپات استفاده کند تا گیرنده‌ها به آن وصل شوند.\n\nتنظیمات وای‌فای گوشی باز می‌شود — هات‌اسپات را روشن کنید و به برنامه برگردید. پس از شناساییِ هات‌اسپات، میزبانی به‌طور خودکار ادامه پیدا می‌کند.',
+          'وای‌فای مشترکی پیدا نشد؛ «پیوند» می‌تواند خودش یک اکسس‌پوینت موقت بسازد تا گیرنده‌ها به آن وصل شوند (نیازی به اینترنت ندارد).\n\nاندروید ممکن است دسترسی «دستگاه‌های نزدیک/موقعیت مکانی» بخواهد — اجازه بدهید. اگر گوشی اجازه ندهد، تنظیمات وای‌فای باز می‌شود تا هات‌اسپات را دستی روشن کنید. پس از شناسایی شبکه، میزبانی به‌طور خودکار ادامه پیدا می‌کند.',
           style: TextStyle(fontFamily: 'Vazirmatn', fontSize: 13, height: 1.9, color: t.text),
         ),
         actions: [
@@ -454,9 +455,23 @@ class _HostScreenState extends State<HostScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('دریافتی‌ها', style: TextStyle(fontFamily: 'Vazirmatn', fontSize: 13.5, fontWeight: FontWeight.w800, color: t.text)),
+          Row(
+            children: [
+              Text('دریافتی‌ها', style: TextStyle(fontFamily: 'Vazirmatn', fontSize: 13.5, fontWeight: FontWeight.w800, color: t.text)),
+              const Spacer(),
+              TextButton.icon(
+                onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const ReceivedScreen())),
+                icon: const Icon(Icons.folder_open_rounded, size: 14),
+                label: const Text('همهٔ دریافتی‌ها'),
+              ),
+            ],
+          ),
+          Text(
+            'ذخیره در ${ctrl.receiveDirPath.isEmpty ? 'Download/Peyvand' : ctrl.receiveDirPath}',
+            style: TextStyle(fontFamily: 'monospace', fontSize: 10.5, color: t.accent),
+          ),
           const SizedBox(height: 10),
-          ...ctrl.received.map((f) => Container(
+          ...ctrl.received.reversed.map((f) => Container(
                 margin: const EdgeInsets.only(bottom: 8),
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                 decoration: BoxDecoration(color: t.surface2, borderRadius: BorderRadius.circular(12)),
@@ -480,6 +495,11 @@ class _HostScreenState extends State<HostScreen> {
                           ),
                         ],
                       ),
+                    ),
+                    IconButton(
+                      tooltip: 'کپی مسیر',
+                      onPressed: () => ctrl.copyReceivedPath(f),
+                      icon: const Icon(Icons.copy_rounded, size: 15),
                     ),
                     TextButton(
                       onPressed: () => ctrl.shareBackReceived(f),

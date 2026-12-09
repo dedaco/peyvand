@@ -7,6 +7,7 @@ import '../../ui/widgets/common.dart';
 import 'host_screen.dart';
 import 'join_screen.dart';
 import 'history_screen.dart';
+import 'received_screen.dart';
 import 'settings_screen.dart';
 
 class HomeScreen extends StatelessWidget {
@@ -65,6 +66,15 @@ class HomeScreen extends StatelessWidget {
                         label: 'تاریخچه',
                         badge: ctrl.history.isEmpty ? null : ctrl.history.length,
                         onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const HistoryScreen())),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: _MiniButton(
+                        icon: Icons.download_rounded,
+                        label: 'دریافتی‌ها',
+                        badge: ctrl.received.isEmpty ? null : ctrl.received.length,
+                        onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const ReceivedScreen())),
                       ),
                     ),
                     const SizedBox(width: 10),

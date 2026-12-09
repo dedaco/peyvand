@@ -101,7 +101,7 @@ ThemeData buildAppTheme(Brightness brightness) {
       ),
       iconTheme: IconThemeData(color: text),
     ),
-    cardTheme: CardTheme(
+    cardTheme: CardThemeData(
       color: surface,
       elevation: 0,
       shape: RoundedRectangleBorder(
@@ -190,7 +190,7 @@ ThemeData buildAppTheme(Brightness brightness) {
         fontFamily: 'Vazirmatn', fontSize: 12.5, color: dark ? P.text2Dark : P.text2Light,
       ),
     ),
-    dialogTheme: DialogTheme(
+    dialogTheme: DialogThemeData(
       backgroundColor: surface,
       surfaceTintColor: Colors.transparent,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),

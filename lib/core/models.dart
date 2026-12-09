@@ -210,6 +210,22 @@ class ReceivedFile {
   final String fromName;
   final DateTime at;
   ReceivedFile({required this.name, required this.size, required this.path, required this.fromName, required this.at});
+
+  Map<String, dynamic> toJson() => {
+        'name': name,
+        'size': size,
+        'path': path,
+        'from': fromName,
+        'at': at.millisecondsSinceEpoch,
+      };
+
+  static ReceivedFile fromJson(Map<String, dynamic> o) => ReceivedFile(
+        name: o['name'] as String? ?? 'file',
+        size: o['size'] is int ? o['size'] as int : 0,
+        path: o['path'] as String? ?? '',
+        fromName: o['from'] as String? ?? 'دستگاه',
+        at: DateTime.fromMillisecondsSinceEpoch(o['at'] is int ? o['at'] as int : 0),
+      );
 }
 
 class DiscoveryHit {

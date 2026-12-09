@@ -46,6 +46,7 @@ class TransferClient {
 
   void Function(List<SharedFile> files)? onSharedList;
   void Function(TransferTask task)? onTask;
+  void Function(ReceivedFile file)? onReceived;
   void Function(String reason)? onClosed;
 
   SecureChannel get channel {
@@ -307,6 +308,13 @@ class TransferClient {
         _deleteQuietly(d.path);
       } else if (ok) {
         d.task.complete();
+        onReceived?.call(ReceivedFile(
+          name: basenameOf(d.path),
+          size: d.received,
+          path: d.path,
+          fromName: serverName,
+          at: DateTime.now(),
+        ));
       } else {
         d.task.fail(f['reason']?.toString() ?? 'دریافت ناموفق بود');
         _deleteQuietly(d.path);
