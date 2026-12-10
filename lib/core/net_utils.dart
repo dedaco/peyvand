@@ -4,20 +4,47 @@ import 'models.dart' show safeFileName;
 
 /// Network helpers shared by server, client and discovery.
 class NetUtils {
-  /// All non-loopback IPv4 interfaces.
+  /// Interface-name blocklist: cellular modems, tunnels and virtual adapters.
+  /// Hosting on the SIM data interface (rmnet/ccmni/…) makes the QR carry an
+  /// address no other device can reach, so these must never be picked.
+  static const List<String> _nonLanIfaces = [
+    'rmnet', 'ccmni', 'pdp', 'wwan', 'tun', 'ppp', 'l2tp', 'gsm', 'umts',
+    'usb0', 'rndis', 'clat', 'netd', 'dummy', 'sit', 'ipsec', 'bridge',
+  ];
+
+  static bool _isLanIface(String name) {
+    final n = name.toLowerCase();
+    return !_nonLanIfaces.any((b) => n.startsWith(b) || n.contains(b));
+  }
+
+  /// Non-loopback IPv4 interfaces that are real LAN adapters (Wi-Fi,
+  /// hotspot/soft-AP, ethernet) — cellular data interfaces excluded.
   static Future<List<NetworkInterface>> lanInterfaces() async {
     try {
-      return await NetworkInterface.list(
+      final all = await NetworkInterface.list(
         type: InternetAddressType.IPv4,
         includeLoopback: false,
         includeLinkLocal: false,
       );
+      final lan = all.where((it) => _isLanIface(it.name)).toList();
+      // prefer Wi-Fi/hotspot adapters over anything else (ethernet is fine too)
+      lan.sort((a, b) => _rank(b.name).compareTo(_rank(a.name)));
+      return lan;
     } catch (_) {
       return <NetworkInterface>[];
     }
   }
 
+  static int _rank(String name) {
+    final n = name.toLowerCase();
+    if (n.startsWith('ap') || n.contains('swlan')) return 3; // soft-AP first
+    if (n.startsWith('wlan') || n.startsWith('wifi')) return 2;
+    if (n.startsWith('eth') || n.startsWith('en')) return 1;
+    return 0;
+  }
+
   /// First usable LAN IPv4 address (prefers 192.168.x.x, then 10.x, then 172.16–31).
+  /// Never returns a cellular/CGNAT address.
   static Future<String?> pickLanIPv4() async {
     final list = await lanInterfaces();
     String? fallback;
@@ -28,6 +55,8 @@ class NetUtils {
         if (o.length != 4) continue;
         final p1 = int.tryParse(o[0]) ?? -1;
         final p2 = int.tryParse(o[1]) ?? -1;
+        // CGNAT space used by mobile carriers — not a LAN
+        if (p1 == 100 && p2 >= 64 && p2 <= 127) continue;
         if (p1 == 192 && p2 == 168) return a.address;
         if (p1 == 10) fallback ??= a.address;
         if (p1 == 172 && p2 >= 16 && p2 <= 31) fallback ??= a.address;

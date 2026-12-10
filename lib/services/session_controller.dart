@@ -19,7 +19,7 @@ import '../protocol/transfer_client.dart';
 import '../protocol/transfer_server.dart';
 import 'discovery_service.dart';
 
-enum HostPhase { idle, checking, wifi, waitingWifi, waitingHotspot, enablingHotspot, hotspot, noNetwork, denied, closed }
+enum HostPhase { idle, checking, wifi, waitingWifi, waitingLocation, waitingHotspot, enablingHotspot, hotspot, noNetwork, denied, closed }
 
 enum JoinPhase { idle, checking, offline, wifiOff, waitingNetwork, scanning, connecting, connected, failed }
 
@@ -70,6 +70,10 @@ class SessionController extends ChangeNotifier {
   String? joinError;
   List<SharedFile> remoteShared = <SharedFile>[];
 
+  // live AP-search feedback while auto-joining the host's hotspot
+  bool joinApFound = false;
+  int joinApLevel = 0; // RSSI (dBm), 0 = unknown
+
   // ── share-intent queue ──
   final List<String> shareQueue = <String>[];
 
@@ -87,6 +91,9 @@ class SessionController extends ChangeNotifier {
 
   /// hotspot was started by the app itself (LocalOnlyHotspot)
   bool hotspotAuto = false;
+
+  /// last failure reason reported by the native hotspot callback
+  String hotspotLastError = '';
 
   // ── throttled notifications ──
   bool _dirty = false;
@@ -329,6 +336,57 @@ class SessionController extends ChangeNotifier {
     }
   }
 
+  /// Toggles Wi-Fi on where the OS allows it (Android 8..9). On Android 10+
+  /// every app targeting API 29+ is forbidden from toggling by the system —
+  /// this returns false there and the caller guides the user via the panel.
+  Future<bool> tryEnableWifi() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _native.invokeMethod<bool>('enableWifi') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// System-wide location service state (the AP reservation and Wi-Fi scans
+  /// need it on most devices even when permissions are granted).
+  Future<bool> locationServiceOn() async {
+    if (!Platform.isAndroid) return true;
+    try {
+      return await _native.invokeMethod<bool>('isLocationEnabled') ?? true;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  /// Waits until the system location service is switched on.
+  Future<bool> waitForLocationService({Duration timeout = AppConst.wifiPanelWait}) async {
+    final deadline = DateTime.now().add(timeout);
+    while (DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 1200));
+      if (await locationServiceOn()) return true;
+    }
+    return false;
+  }
+
+  /// Nearby Wi-Fi networks ([{ssid, level}], sorted by signal). The system
+  /// caches scan results and throttles triggers; empty list = none/not-permitted.
+  Future<List<Map<String, dynamic>>> scanWifi() async {
+    if (!Platform.isAndroid) return <Map<String, dynamic>>[];
+    try {
+      final res = await _native.invokeListMethod<Map<Object?, Object?>>('scanWifi');
+      return res
+              ?.map((m) => {
+                    'ssid': m['ssid']?.toString() ?? '',
+                    'level': (m['level'] as num?)?.toInt() ?? 0,
+                  })
+              .toList() ??
+          <Map<String, dynamic>>[];
+    } catch (_) {
+      return <Map<String, dynamic>>[];
+    }
+  }
+
   /// Opens the system Wi-Fi panel (Android 10+) or wireless settings so the
   /// user can switch Wi-Fi on without leaving the app. Returns false when no
   /// system surface could be opened.
@@ -361,6 +419,28 @@ class SessionController extends ChangeNotifier {
     if (!Platform.isAndroid) return;
     try {
       await _native.invokeMethod('clearWifiSuggestions');
+    } catch (_) {}
+  }
+
+  /// Fire-and-forget AP search: updates joinApFound/joinApLevel so the join
+  /// screen can show whether the host's hotspot is actually in range.
+  Future<void> _scanForAp(String ssid) async {
+    if (ssid.isEmpty) return;
+    try {
+      final nets = await scanWifi();
+      final hit = nets.firstWhere(
+        (n) => (n['ssid'] as String) == ssid,
+        orElse: () => <String, dynamic>{},
+      );
+      if (hit.isNotEmpty) {
+        joinApFound = true;
+        joinApLevel = (hit['level'] as int?) ?? 0;
+        _mark();
+      } else if (joinApFound) {
+        joinApFound = false;
+        joinApLevel = 0;
+        _mark();
+      }
     } catch (_) {}
   }
 
@@ -507,18 +587,36 @@ class SessionController extends ChangeNotifier {
   Future<void> allowHotspot() async {
     hostPhase = HostPhase.enablingHotspot;
     notifyNow();
-    // LocalOnlyHotspot needs the Wi-Fi radio on; apps targeting Android 10+
-    // cannot toggle it themselves, so the user switches it on via the
-    // system panel and we continue automatically.
-    if (Platform.isAndroid && !(await wifiEnabled())) {
-      hostPhase = HostPhase.waitingWifi;
+    // The AP reservation fails silently on most devices when the system
+    // location service is off — guide the user there first.
+    if (Platform.isAndroid && !(await locationServiceOn())) {
+      hostPhase = HostPhase.waitingLocation;
       notifyNow();
-      await openWifiPanel();
-      final on = await waitForWifi();
+      openLocationSettings();
+      final on = await waitForLocationService();
       if (!on) {
-        hostPhase = HostPhase.waitingWifi; // UI keeps retry/panel buttons
+        hostPhase = HostPhase.waitingLocation; // UI keeps retry/settings buttons
         notifyNow();
         return;
+      }
+      hostPhase = HostPhase.enablingHotspot;
+      notifyNow();
+    }
+    // LocalOnlyHotspot needs the Wi-Fi radio on. Android 8..9: the app may
+    // toggle it itself; from Android 10 the system forbids it, so the user
+    // switches it on via the panel and we continue automatically.
+    if (Platform.isAndroid && !(await wifiEnabled())) {
+      final toggled = await tryEnableWifi();
+      if (!toggled) {
+        hostPhase = HostPhase.waitingWifi;
+        notifyNow();
+        await openWifiPanel();
+        final on = await waitForWifi();
+        if (!on) {
+          hostPhase = HostPhase.waitingWifi; // UI keeps retry/panel buttons
+          notifyNow();
+          return;
+        }
       }
       hostPhase = HostPhase.enablingHotspot;
       notifyNow();
@@ -526,18 +624,51 @@ class SessionController extends ChangeNotifier {
     // first try building the access point from inside the app (Android 8+)
     if (await _startAutoHotspot()) {
       hotspotMode = true;
+      hotspotLastError = '';
       _startIfacePoll();
       return;
     }
-    // fallback: ask the user to switch the hotspot on in the Wi-Fi settings
+    // fallback: the system refused the in-app AP (permission/device policy)
+    // → send the user straight to the hotspot page; the poll continues and
+    // binds the server as soon as an AP interface appears
+    hotspotLastError = hotspotLastError.isEmpty ? 'سیستم اجازهٔ ساخت هات‌اسپات درون‌برنامه‌ای را نداد' : hotspotLastError;
+    snack(
+      'هات‌اسپات خودکار ممکن نشد — در صفحه‌ای که باز شد هات‌اسپات را روشن کنید؛ نام و رمز آن را هم در کادر «مشخصات هات‌اسپات» بنویسید تا در کد QR بیاید',
+      level: MsgLevel.warn,
+    );
+    bool opened = false;
     try {
-      const AndroidIntent(action: 'android.settings.WIRELESS_SETTINGS').launch();
+      await const AndroidIntent(action: 'android.settings.TETHER_SETTINGS').launch();
+      opened = true;
     } catch (_) {}
+    if (!opened) {
+      try {
+        await const AndroidIntent(action: 'android.settings.WIRELESS_SETTINGS').launch();
+      } catch (_) {}
+    }
     _startIfacePoll();
   }
 
   /// Re-opens the Wi-Fi panel while waiting for the user (host side).
   Future<void> reopenWifiPanel() => openWifiPanel();
+
+  /// Re-opens the location settings while waiting for the user (host side).
+  Future<void> reopenLocationSettings() async {
+    openLocationSettings();
+    // keep polling from the same flow the UI re-triggers
+    if (hostPhase == HostPhase.waitingLocation) {
+      final on = await waitForLocationService();
+      if (on && hostPhase == HostPhase.waitingLocation) {
+        await allowHotspot();
+      }
+    }
+  }
+
+  void openLocationSettings() {
+    try {
+      const AndroidIntent(action: 'android.settings.LOCATION_SOURCE_SETTINGS').launch();
+    } catch (_) {}
+  }
 
   /// Starts a local-only access point without leaving the app. Returns false
   /// when the device/OS/permissions don't allow it (manual fallback used).
@@ -561,12 +692,16 @@ class SessionController extends ChangeNotifier {
       final res = await _native.invokeMethod<Map<Object?, Object?>>('startLocalOnlyHotspot');
       final ssid = res?['ssid']?.toString() ?? '';
       final pass = res?['pass']?.toString() ?? '';
-      if (ssid.isEmpty) return false;
+      if (ssid.isEmpty) {
+        hotspotLastError = 'سیستم نام هات‌اسپات را برنگرداند';
+        return false;
+      }
       hotspotSsidInput = ssid;
       hotspotPassInput = pass;
       hotspotAuto = true;
       return true;
-    } catch (_) {
+    } catch (e) {
+      hotspotLastError = e.toString();
       return false;
     }
   }
@@ -773,6 +908,8 @@ class SessionController extends ChangeNotifier {
     client = null;
     pendingPayload = null;
     remoteShared = <SharedFile>[];
+    joinApFound = false;
+    joinApLevel = 0;
   }
 
   Future<void> onQrScanned(String raw) async {
@@ -790,19 +927,25 @@ class SessionController extends ChangeNotifier {
       joinError = null;
       notifyNow();
       if (!(await wifiEnabled())) {
-        joinPhase = JoinPhase.wifiOff;
-        notifyNow();
-        await openWifiPanel();
-        final on = await waitForWifi();
-        if (joinPhase != JoinPhase.wifiOff) return; // user cancelled meanwhile
-        if (!on) {
-          joinPhase = JoinPhase.failed;
-          joinError = 'وای‌فای روشن نشد — آن را روشن کنید و کد را دوباره اسکن کنید';
+        // Android 8..9: toggle Wi-Fi ourselves; Android 10+: guide the user
+        final toggled = await tryEnableWifi();
+        if (!toggled) {
+          joinPhase = JoinPhase.wifiOff;
           notifyNow();
-          return;
+          await openWifiPanel();
+          final on = await waitForWifi();
+          if (joinPhase != JoinPhase.wifiOff) return; // user cancelled meanwhile
+          if (!on) {
+            joinPhase = JoinPhase.failed;
+            joinError = 'وای‌فای روشن نشد — آن را روشن کنید و کد را دوباره اسکن کنید';
+            notifyNow();
+            return;
+          }
         }
       }
       joinPhase = JoinPhase.waitingNetwork;
+      joinApFound = false;
+      joinApLevel = 0;
       notifyNow();
       await joinWifiNetwork(payload.ssid, payload.pass ?? '');
       final deadline = DateTime.now().add(AppConst.joinNetworkWait);
@@ -811,6 +954,8 @@ class SessionController extends ChangeNotifier {
         if (joinPhase != JoinPhase.waitingNetwork && joinPhase != JoinPhase.connecting) {
           return; // user cancelled (resetJoin)
         }
+        // keep the UI informed whether the host's AP is even in range
+        _scanForAp(payload.ssid);
         final ip = await NetUtils.pickLanIPv4();
         if (ip != null) {
           joinPhase = JoinPhase.connecting;

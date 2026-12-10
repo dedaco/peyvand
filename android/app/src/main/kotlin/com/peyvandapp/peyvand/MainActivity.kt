@@ -2,6 +2,7 @@ package com.peyvandapp.peyvand
 
 import android.content.Context
 import android.content.Intent
+import android.location.LocationManager
 import android.net.wifi.WifiConfiguration
 import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSuggestion
@@ -27,7 +28,10 @@ class MainActivity : FlutterActivity() {
                 when (call.method) {
                     "getSdkInt" -> result.success(Build.VERSION.SDK_INT)
                     "isWifiEnabled" -> result.success(isWifiEnabled())
+                    "enableWifi" -> result.success(enableWifi())
                     "openWifiPanel" -> result.success(openWifiPanel())
+                    "isLocationEnabled" -> result.success(isLocationEnabled())
+                    "scanWifi" -> result.success(scanWifi())
                     "joinWifiNetwork" -> {
                         val ssid = call.argument<String>("ssid") ?: ""
                         val pass = call.argument<String>("pass") ?: ""
@@ -125,6 +129,72 @@ class MainActivity : FlutterActivity() {
             wm.isWifiEnabled
         } catch (_: Exception) {
             true
+        }
+    }
+
+    /**
+     * Toggles Wi-Fi on where the OS still allows it (Android 8..9). From
+     * Android 10 on, apps targeting API 29+ are forbidden from toggling by
+     * the system, so callers guide the user through the panel instead.
+     */
+    @Suppress("DEPRECATION")
+    private fun enableWifi(): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) return false
+        return try {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            if (wm.isWifiEnabled) {
+                true
+            } else {
+                wm.setWifiEnabled(true)
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /** Whether the system-wide location service is on (needed for the AP
+     *  reservation and Wi-Fi scans on most devices, even with permissions). */
+    private fun isLocationEnabled(): Boolean {
+        return try {
+            val lm = applicationContext.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                lm.isLocationEnabled
+            } else {
+                lm.isProviderEnabled(LocationManager.GPS_PROVIDER) ||
+                    lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+            }
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    /**
+     * Triggers a scan (throttled by the system to ~4/2min) and returns the
+     * cached results as [{ssid, level}] sorted by signal, deduped by SSID.
+     * Needs nearby-devices (13+) or location (≤12L) permission; an empty
+     * list means "no results / not permitted".
+     */
+    @Suppress("DEPRECATION")
+    private fun scanWifi(): ArrayList<HashMap<String, Any>> {
+        val out = ArrayList<HashMap<String, Any>>()
+        return try {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            try {
+                wm.startScan()
+            } catch (_: Exception) {}
+            val seen = HashSet<String>()
+            for (r in wm.scanResults) {
+                val ssid = r.ssid ?: ""
+                if (ssid.isEmpty() || !seen.add(ssid)) continue
+                val m = HashMap<String, Any>()
+                m["ssid"] = ssid
+                m["level"] = r.level
+                out.add(m)
+            }
+            out.sortByDescending { it["level"] as Int }
+            out
+        } catch (_: Exception) {
+            out
         }
     }
 

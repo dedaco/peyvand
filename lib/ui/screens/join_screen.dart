@@ -251,20 +251,24 @@ class _JoinScreenState extends State<JoinScreen> {
   }
 
   /// Auto-joining the host's hotspot network (Wi-Fi suggestion sent, waiting
-  /// for the interface with manual fallback).
+  /// for the interface with live AP-search feedback and manual fallback).
   Widget _networkGate(BuildContext context, SessionController ctrl, T t) {
     final p = ctrl.pendingPayload;
     final ssid = p?.ssid ?? '';
+    final found = ctrl.joinApFound;
+    final body = found
+        ? 'شبکهٔ «$ssid» در محدوده پیدا شد (سیگنال: ${_signalLabel(ctrl.joinApLevel)}) — در حال وصل‌شدن… با وصل‌شدن به هات‌اسپات میزبان، اینترنت موبایل قطع می‌شود (انتقال بدون اینترنت است).'
+        : 'در جست‌وجوی شبکهٔ «$ssid»… درخواست اتصال به آن ثبت شده است. اگر شبکه پیدا نمی‌شود، مطمئن شوید گوشی میزبان در حالت «میزبانی» است و نزدیک شماست. با وصل‌شدن به هات‌اسپات، اینترنت موبایل قطع می‌شود.';
     return ListView(
       padding: const EdgeInsets.all(18),
       children: [
         const SizedBox(height: 10),
         _GateCard(
           t: t,
-          icon: Icons.wifi_tethering_rounded,
-          iconColor: t.accent,
-          title: 'در حال وصل‌شدن به «$ssid»',
-          body: 'درخواست اتصال به هات‌اسپات میزبان ثبت شد؛ چند لحظه صبر کنید. توجه: با وصل‌شدن به هات‌اسپات میزبان، اینترنت موبایل قطع می‌شود (انتقال بدون اینترنت است).',
+          icon: found ? Icons.network_wifi_rounded : Icons.wifi_find_rounded,
+          iconColor: found ? Colors.green : t.accent,
+          title: found ? 'شبکهٔ میزبان پیدا شد' : 'در حال وصل‌شدن به «$ssid»',
+          body: body,
           actions: [
             Center(child: SmallSpinner(size: 20)),
             const SizedBox(height: 12),
@@ -297,6 +301,13 @@ class _JoinScreenState extends State<JoinScreen> {
         ),
       ],
     );
+  }
+
+  String _signalLabel(int level) {
+    if (level == 0) return 'نامشخص';
+    if (level >= -55) return 'قوی';
+    if (level >= -67) return 'متوسط';
+    return 'ضعیف';
   }
 
   Widget _scanner(BuildContext context, SessionController ctrl, T t) {

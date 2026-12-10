@@ -155,6 +155,8 @@ class _HostScreenState extends State<HostScreen> {
         return 'بررسی';
       case HostPhase.waitingWifi:
         return 'وای‌فای';
+      case HostPhase.waitingLocation:
+        return 'موقعیت';
       case HostPhase.waitingHotspot:
       case HostPhase.enablingHotspot:
         return 'هات‌اسپات';
@@ -200,6 +202,33 @@ class _HostScreenState extends State<HostScreen> {
         sub = Text(
           ctrl.hotspotMode ? 'هات‌اسپات' : '${ctrl.advertiseIp} : ${ctrl.serverPort}',
           style: _mono(t),
+        );
+        break;
+      case HostPhase.waitingLocation:
+        icon = _Dot(color: Colors.orange, pulse: true);
+        title = Text('سرویس موقعیت مکانی خاموش است', style: _tt(t));
+        sub = Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'اندروید برای ساختن هات‌اسپات، روشن‌بودن «سرویس موقعیت مکانی» سیستم را می‌خواهد (حتی بدون ردیابی مکان شما). صفحهٔ تنظیمات باز شد — آن را روشن کنید؛ برنامه خودکار ادامه می‌دهد.',
+              style: _st(t),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              children: [
+                TextButton(
+                  onPressed: () => ctrl.reopenLocationSettings(),
+                  child: const Text('باز کردن تنظیمات موقعیت'),
+                ),
+                TextButton(
+                  onPressed: () => ctrl.allowHotspot(),
+                  child: const Text('تلاش دوباره'),
+                ),
+              ],
+            ),
+          ],
         );
         break;
       case HostPhase.waitingWifi:
@@ -378,7 +407,7 @@ class _HostScreenState extends State<HostScreen> {
           ),
           const SizedBox(height: 4),
           Text(
-            'اندروید اجازه نمی‌دهد رمز هات‌اسپات خوانده شود؛ اگر همین‌جا وارد کنید، داخل کد قرار می‌گیرد و گیرنده بدون پرسیدن وصل می‌شود.',
+            'اگر «پیوند» نتوانست هات‌اسپات خودکار بسازد، هات‌اسپات را از تنظیمات گوشی روشن کنید و نام و رمزش را همین‌جا وارد کنید — داخل کد QR قرار می‌گیرد و گیرنده بدون پرسیدن وصل می‌شود.',
             style: TextStyle(fontFamily: 'Vazirmatn', fontSize: 11, height: 1.8, color: t.text2),
           ),
           const SizedBox(height: 10),

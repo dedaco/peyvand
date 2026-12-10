@@ -2,6 +2,9 @@
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
+    <!-- REQUIRED in the manifest for the Android 13+ notification runtime
+         dialog to appear at all — permission_handler alone can't request it -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.CAMERA"/>
     <!-- build the local-only hotspot from inside the app -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE"/>
