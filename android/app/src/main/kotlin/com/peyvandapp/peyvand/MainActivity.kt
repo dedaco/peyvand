@@ -184,7 +184,7 @@ class MainActivity : FlutterActivity() {
             } catch (_: Exception) {}
             val seen = HashSet<String>()
             for (r in wm.scanResults) {
-                val ssid = r.ssid ?: ""
+                val ssid = (r.SSID ?: "") // public field, not getSsid()
                 if (ssid.isEmpty() || !seen.add(ssid)) continue
                 val m = HashMap<String, Any>()
                 m["ssid"] = ssid
