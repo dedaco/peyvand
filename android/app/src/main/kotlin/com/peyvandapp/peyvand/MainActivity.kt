@@ -16,6 +16,10 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     private var hotspotReservation: WifiManager.LocalOnlyHotspotReservation? = null
 
+    // the Wi-Fi suggestion we registered for the client auto-join; kept so we
+    // can remove exactly ours later (removeAllNetworkSuggestions needs API 31)
+    private var wifiSuggestion: WifiNetworkSuggestion? = null
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "peyvand/native")
@@ -159,8 +163,11 @@ class MainActivity : FlutterActivity() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val builder = WifiNetworkSuggestion.Builder().setSsid(ssid)
                 if (pass.isNotEmpty()) builder.setWpa2Passphrase(pass)
-                wm.addNetworkSuggestions(arrayListOf(builder.build())) ==
+                val suggestion = builder.build()
+                val ok = wm.addNetworkSuggestions(arrayListOf(suggestion)) ==
                     WifiManager.STATUS_NETWORK_SUGGESTIONS_SUCCESS
+                if (ok) wifiSuggestion = suggestion
+                return ok
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 @Suppress("DEPRECATION")
                 val cfg = WifiConfiguration()
@@ -185,10 +192,12 @@ class MainActivity : FlutterActivity() {
     /** Drops our Wi-Fi suggestions (called when a client session ends). */
     private fun clearWifiSuggestions(): Boolean {
         return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val s = wifiSuggestion
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && s != null) {
                 val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-                wm.removeAllNetworkSuggestions()
+                wm.removeNetworkSuggestions(arrayListOf(s))
             }
+            wifiSuggestion = null
             true
         } catch (_: Exception) {
             false
