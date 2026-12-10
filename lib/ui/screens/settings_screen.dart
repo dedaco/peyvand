@@ -3,93 +3,100 @@ import 'package:flutter/material.dart';
 import '../../core/theme.dart';
 import '../../services/session_controller.dart';
 import '../../ui/widgets/common.dart';
+import 'onboarding_screen.dart';
 
 class SettingsScreen extends StatelessWidget {
-  const SettingsScreen({super.key});
+  const SettingsScreen({super.key, this.embedded = false});
+  final bool embedded;
 
   @override
   Widget build(BuildContext context) {
     final ctrl = SessionController.I;
     final t = T.of(context);
 
+    final body = SafeArea(
+      child: AnimatedBuilder(
+        animation: ctrl,
+        builder: (context, _) {
+          return ListView(
+            padding: EdgeInsets.fromLTRB(18, embedded ? 4 : 10, 18, 18),
+            children: [
+              if (embedded) const PageHeader('تنظیمات'),
+              _PermissionsCard(ctrl: ctrl, t: t),
+              const SizedBox(height: 12),
+              SoftCard(
+                padding: EdgeInsets.zero,
+                child: Column(
+                  children: [
+                    _row(
+                      t,
+                      title: 'نام دستگاه',
+                      sub: 'نامی که به دستگاه‌های دیگر نمایش داده می‌شود',
+                      value: ctrl.deviceName,
+                      onTap: () => _nameDialog(context, ctrl, t),
+                    ),
+                    Divider(height: 1, color: t.line),
+                    _themeSeg(context, ctrl, t),
+                    Divider(height: 1, color: t.line),
+                    _switchRow(context, ctrl, t),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              SoftCard(
+                padding: EdgeInsets.zero,
+                child: Column(
+                  children: [
+                    _lockedRow(
+                      t,
+                      title: 'پروتکل انتقال',
+                      sub: 'اتصال رمزنگاری‌شدهٔ جلسه‌ای (ECDH + AES-GCM) روی پورت 2121',
+                      value: 'قفل‌شده',
+                      icon: Icons.lock_outline_rounded,
+                    ),
+                    Divider(height: 1, color: t.line),
+                    _lockedRow(
+                      t,
+                      title: 'هات‌اسپات',
+                      sub: 'فقط هنگام میزبانی و در نبودِ وای‌فای پیشنهاد می‌شود؛ با پایان جلسه خاموش می‌شود',
+                      value: 'خودکار',
+                      icon: Icons.wifi_tethering_rounded,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              SoftCard(
+                padding: EdgeInsets.zero,
+                child: Column(
+                  children: [
+                    _row(
+                      t,
+                      title: 'پاک کردن تاریخچه',
+                      sub: 'همهٔ رکوردهای انتقال حذف می‌شوند',
+                      value: '',
+                      danger: true,
+                      onTap: () => _confirmClear(context, ctrl),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 18),
+              Center(
+                child: Text(
+                  'پیوند · نسخهٔ ۰.۳.۰',
+                  style: TextStyle(fontFamily: 'Vazirmatn', fontSize: 11, color: t.text2.withValues(alpha: .8)),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    if (embedded) return body;
     return Scaffold(
       appBar: AppBar(title: const Text('تنظیمات')),
-      body: SafeArea(
-        child: AnimatedBuilder(
-          animation: ctrl,
-          builder: (context, _) {
-            return ListView(
-              padding: const EdgeInsets.all(18),
-              children: [
-                SoftCard(
-                  padding: EdgeInsets.zero,
-                  child: Column(
-                    children: [
-                      _row(
-                        t,
-                        title: 'نام دستگاه',
-                        sub: 'نامی که به دستگاه‌های دیگر نمایش داده می‌شود',
-                        value: ctrl.deviceName,
-                        onTap: () => _nameDialog(context, ctrl, t),
-                      ),
-                      Divider(height: 1, color: t.line),
-                      _themeSeg(context, ctrl, t),
-                      Divider(height: 1, color: t.line),
-                      _switchRow(context, ctrl, t),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 12),
-                SoftCard(
-                  padding: EdgeInsets.zero,
-                  child: Column(
-                    children: [
-                      _lockedRow(
-                        t,
-                        title: 'پروتکل انتقال',
-                        sub: 'اتصال رمزنگاری‌شدهٔ جلسه‌ای (ECDH + AES-GCM) روی پورت 2121',
-                        value: 'قفل‌شده',
-                        icon: Icons.lock_outline_rounded,
-                      ),
-                      Divider(height: 1, color: t.line),
-                      _lockedRow(
-                        t,
-                        title: 'هات‌اسپات',
-                        sub: 'فقط هنگام میزبانی و در نبودِ وای‌فای پیشنهاد می‌شود؛ با پایان جلسه خاموش می‌شود',
-                        value: 'خودکار',
-                        icon: Icons.wifi_tethering_rounded,
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 12),
-                SoftCard(
-                  padding: EdgeInsets.zero,
-                  child: Column(
-                    children: [
-                      _row(
-                        t,
-                        title: 'پاک کردن تاریخچه',
-                        sub: 'همهٔ رکوردهای انتقال حذف می‌شوند',
-                        value: '',
-                        danger: true,
-                        onTap: () => _confirmClear(context, ctrl),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 18),
-                Center(
-                  child: Text(
-                    'پیوند · نسخهٔ ۰.۱.۰',
-                    style: TextStyle(fontFamily: 'Vazirmatn', fontSize: 11, color: t.text2.withValues(alpha: .8)),
-                  ),
-                ),
-              ],
-            );
-          },
-        ),
-      ),
+      body: body,
     );
   }
 
@@ -275,5 +282,124 @@ class SettingsScreen extends StatelessWidget {
       ),
     );
     if (ok == true) ctrl.clearHistory();
+  }
+}
+
+/// Live status of the runtime permissions with one-tap request buttons.
+class _PermissionsCard extends StatefulWidget {
+  const _PermissionsCard({required this.ctrl, required this.t});
+  final SessionController ctrl;
+  final T t;
+
+  @override
+  State<_PermissionsCard> createState() => _PermissionsCardState();
+}
+
+class _PermissionsCardState extends State<_PermissionsCard> {
+  Map<String, bool>? _status;
+
+  @override
+  void initState() {
+    super.initState();
+    _audit();
+  }
+
+  Future<void> _audit() async {
+    final s = await widget.ctrl.permissionAudit();
+    if (mounted) setState(() => _status = s);
+  }
+
+  Future<void> _request(String key) async {
+    await widget.ctrl.requestPermission(key);
+    _audit();
+  }
+
+  void _openGuide(BuildContext context) {
+    Navigator.of(context).push(MaterialPageRoute(builder: (_) => const OnboardingScreen()));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = widget.t;
+    return SoftCard(
+      padding: EdgeInsets.zero,
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(14),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('دسترسی‌ها', style: TextStyle(fontFamily: 'Vazirmatn', fontSize: 13.5, fontWeight: FontWeight.w800, color: t.text)),
+                      Text(
+                        'برای اسکن کد، ساختن هات‌اسپات و ذخیرهٔ فایل‌ها لازم است — برای گرفتن یا بررسی، روی هر ردیف بزنید',
+                        style: TextStyle(fontFamily: 'Vazirmatn', fontSize: 11, height: 1.7, color: t.text2),
+                      ),
+                    ],
+                  ),
+                ),
+                TextButton.icon(
+                  onPressed: () => _openGuide(context),
+                  icon: const Icon(Icons.shield_outlined, size: 14),
+                  label: const Text('راهنما'),
+                ),
+              ],
+            ),
+          ),
+          Divider(height: 1, color: t.line),
+          _permRow(t, Icons.photo_camera_rounded, 'دوربین', 'اسکن کد QR میزبان', 'camera'),
+          Divider(height: 1, color: t.line),
+          _permRow(t, Icons.wifi_tethering_rounded, 'دستگاه‌های نزدیک / موقعیت', 'یافتن شبکه‌ها و ساختن هات‌اسپات', 'network'),
+          Divider(height: 1, color: t.line),
+          _permRow(t, Icons.folder_rounded, 'حافظهٔ دستگاه', 'ذخیرهٔ دریافتی‌ها در Download/Peyvand', 'storage'),
+          Divider(height: 1, color: t.line),
+          _permRow(t, Icons.notifications_rounded, 'اعلان‌ها', 'نمایش وضعیت انتقال فایل‌ها', 'notifications'),
+        ],
+      ),
+    );
+  }
+
+  Widget _permRow(T t, IconData icon, String title, String sub, String key) {
+    final st = _status;
+    Widget trailing;
+    if (st == null) {
+      trailing = const SmallSpinner(size: 14);
+    } else {
+      final granted = st[key] ?? false;
+      trailing = PillChip(label: granted ? 'دارد' : 'ندارد', color: granted ? t.accent : t.danger);
+    }
+    return InkWell(
+      onTap: () => _request(key),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Row(
+          children: [
+            Container(
+              width: 32,
+              height: 32,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(color: t.surface2, borderRadius: BorderRadius.circular(10)),
+              child: Icon(icon, size: 16, color: t.accent),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title, style: TextStyle(fontFamily: 'Vazirmatn', fontSize: 12.5, fontWeight: FontWeight.w700, color: t.text)),
+                  Text(sub, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontFamily: 'Vazirmatn', fontSize: 10.5, color: t.text2)),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            trailing,
+            Icon(Icons.chevron_left_rounded, size: 18, color: t.text2),
+          ],
+        ),
+      ),
+    );
   }
 }

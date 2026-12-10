@@ -5,6 +5,7 @@ import '../../core/models.dart';
 import '../../core/theme.dart';
 import '../../services/session_controller.dart';
 import '../../ui/widgets/common.dart';
+import '../../ui/widgets/file_icon.dart';
 import 'received_screen.dart';
 
 class HostScreen extends StatefulWidget {
@@ -152,6 +153,8 @@ class _HostScreenState extends State<HostScreen> {
     switch (p) {
       case HostPhase.checking:
         return 'بررسی';
+      case HostPhase.waitingWifi:
+        return 'وای‌فای';
       case HostPhase.waitingHotspot:
       case HostPhase.enablingHotspot:
         return 'هات‌اسپات';
@@ -197,6 +200,33 @@ class _HostScreenState extends State<HostScreen> {
         sub = Text(
           ctrl.hotspotMode ? 'هات‌اسپات' : '${ctrl.advertiseIp} : ${ctrl.serverPort}',
           style: _mono(t),
+        );
+        break;
+      case HostPhase.waitingWifi:
+        icon = _Dot(color: Colors.orange, pulse: true);
+        title = Text('وای‌فای خاموش است', style: _tt(t));
+        sub = Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'برای ساختن هات‌اسپات، وای‌فای باید روشن باشد. پنل وای‌فای باز شده است — آن را روشن کنید؛ برنامه خودکار ادامه می‌دهد.',
+              style: _st(t),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              children: [
+                TextButton(
+                  onPressed: () => ctrl.reopenWifiPanel(),
+                  child: const Text('باز کردن پنل وای‌فای'),
+                ),
+                TextButton(
+                  onPressed: () => ctrl.allowHotspot(),
+                  child: const Text('تلاش دوباره'),
+                ),
+              ],
+            ),
+          ],
         );
         break;
       case HostPhase.waitingHotspot:
@@ -427,7 +457,7 @@ class _HostScreenState extends State<HostScreen> {
                 decoration: BoxDecoration(color: t.surface2, borderRadius: BorderRadius.circular(12)),
                 child: Row(
                   children: [
-                    Icon(Icons.insert_drive_file_rounded, size: 16, color: t.accent),
+                    FileTypeIcon(name: s.name, size: 30),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
@@ -477,7 +507,7 @@ class _HostScreenState extends State<HostScreen> {
                 decoration: BoxDecoration(color: t.surface2, borderRadius: BorderRadius.circular(12)),
                 child: Row(
                   children: [
-                    Icon(Icons.download_done_rounded, size: 16, color: t.accent),
+                    FileTypeIcon(name: f.name, size: 30),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Column(

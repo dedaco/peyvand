@@ -19,9 +19,9 @@ import '../protocol/transfer_client.dart';
 import '../protocol/transfer_server.dart';
 import 'discovery_service.dart';
 
-enum HostPhase { idle, checking, wifi, waitingHotspot, enablingHotspot, hotspot, noNetwork, denied, closed }
+enum HostPhase { idle, checking, wifi, waitingWifi, waitingHotspot, enablingHotspot, hotspot, noNetwork, denied, closed }
 
-enum JoinPhase { idle, checking, offline, scanning, connecting, connected, failed }
+enum JoinPhase { idle, checking, offline, wifiOff, waitingNetwork, scanning, connecting, connected, failed }
 
 /// Central orchestrator: hosting, hotspot fallback, joining, transfers,
 /// share-intent queue, history and settings. Screens listen to this notifier.
@@ -40,6 +40,7 @@ class SessionController extends ChangeNotifier {
   String deviceName = 'دستگاه من';
   ThemeMode themeMode = ThemeMode.system;
   bool autoSave = true;
+  bool onboarded = false;
   List<HistoryEntry> history = [];
 
   // ── messages ──
@@ -139,6 +140,7 @@ class SessionController extends ChangeNotifier {
       deviceName = sp.getString('pv-name') ?? NetUtils.hostName();
       themeMode = _themeFrom(sp.getString('pv-theme') ?? 'system');
       autoSave = sp.getBool('pv-autosave') ?? true;
+      onboarded = sp.getBool('pv-onboarded') ?? false;
       final h = sp.getString('pv-hist');
       if (h != null) {
         final list = jsonDecode(h);
@@ -213,6 +215,89 @@ class SessionController extends ChangeNotifier {
     notifyNow();
   }
 
+  Future<void> completeOnboarding() async {
+    onboarded = true;
+    try {
+      final sp = await SharedPreferences.getInstance();
+      await sp.setBool('pv-onboarded', true);
+    } catch (_) {}
+    notifyNow();
+  }
+
+  // ─────────────────────────── permissions ───────────────────────────
+
+  /// Current grant state of the runtime permissions the app uses
+  /// (keys: camera / network / storage / notifications).
+  Future<Map<String, bool>> permissionAudit() async {
+    if (!Platform.isAndroid) {
+      return const {'camera': true, 'network': true, 'storage': true, 'notifications': true};
+    }
+    try {
+      final sdk = await sdkInt;
+      return {
+        'camera': await Permission.camera.isGranted,
+        'network': sdk >= 33
+            ? await Permission.nearbyWifiDevices.isGranted
+            : await Permission.locationWhenInUse.isGranted,
+        'storage': sdk >= 30
+            ? await Permission.manageExternalStorage.isGranted
+            : await Permission.storage.isGranted,
+        'notifications': sdk >= 33 ? await Permission.notification.isGranted : true,
+      };
+    } catch (_) {
+      return const {'camera': false, 'network': false, 'storage': false, 'notifications': false};
+    }
+  }
+
+  /// Requests every permission once, in a sensible order: camera first
+  /// (least intrusive), then notifications and nearby-devices, and the
+  /// storage page last (it jumps to system settings on Android 11+).
+  Future<Map<String, bool>> requestAllPermissions() async {
+    if (!Platform.isAndroid) return permissionAudit();
+    final sdk = await sdkInt;
+    Future<void> tryReq(Future<PermissionStatus> Function() f) async {
+      try {
+        await f();
+      } catch (_) {}
+    }
+
+    await tryReq(() => Permission.camera.request());
+    if (sdk >= 33) {
+      await tryReq(() => Permission.notification.request());
+      await tryReq(() => Permission.nearbyWifiDevices.request());
+    } else {
+      await tryReq(() => Permission.locationWhenInUse.request());
+    }
+    if (sdk >= 30) {
+      await tryReq(() => Permission.manageExternalStorage.request());
+    } else {
+      await tryReq(() => Permission.storage.request());
+    }
+    return permissionAudit();
+  }
+
+  /// Requests a single permission by onboarding key.
+  Future<void> requestPermission(String key) async {
+    if (!Platform.isAndroid) return;
+    final sdk = await sdkInt;
+    try {
+      switch (key) {
+        case 'camera':
+          await Permission.camera.request();
+          break;
+        case 'network':
+          await (sdk >= 33 ? Permission.nearbyWifiDevices : Permission.locationWhenInUse).request();
+          break;
+        case 'storage':
+          await (sdk >= 30 ? Permission.manageExternalStorage : Permission.storage).request();
+          break;
+        case 'notifications':
+          if (sdk >= 33) await Permission.notification.request();
+          break;
+      }
+    } catch (_) {}
+  }
+
   // ─────────────────────────── storage ───────────────────────────
 
   /// Android SDK version (0 when unavailable / not Android).
@@ -229,6 +314,64 @@ class SessionController extends ChangeNotifier {
     }
     _sdkInt = v;
     return v;
+  }
+
+  // ─────────────────────────── native Wi-Fi helpers ───────────────────────────
+
+  /// Wi-Fi radio state. We cannot toggle it ourselves (targetSdk 29+), so
+  /// callers guide the user through the system panel instead.
+  Future<bool> wifiEnabled() async {
+    if (!Platform.isAndroid) return true;
+    try {
+      return await _native.invokeMethod<bool>('isWifiEnabled') ?? true;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  /// Opens the system Wi-Fi panel (Android 10+) or wireless settings so the
+  /// user can switch Wi-Fi on without leaving the app. Returns false when no
+  /// system surface could be opened.
+  Future<bool> openWifiPanel() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      final ok = await _native.invokeMethod<bool>('openWifiPanel') ?? false;
+      if (ok) return true;
+    } catch (_) {}
+    try {
+      const AndroidIntent(action: 'android.settings.WIRELESS_SETTINGS').launch();
+    } catch (_) {}
+    return false;
+  }
+
+  /// Registers the host's network for automatic join (Wi-Fi suggestions on
+  /// Android 10+, classic add/enable on Android 8..9). The system decides
+  /// when to actually connect — callers poll for a LAN IP afterwards.
+  Future<bool> joinWifiNetwork(String ssid, String pass) async {
+    if (!Platform.isAndroid || ssid.isEmpty) return false;
+    try {
+      return await _native.invokeMethod<bool>('joinWifiNetwork', {'ssid': ssid, 'pass': pass}) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Drops our Wi-Fi suggestions when a client session ends.
+  Future<void> clearWifiSuggestions() async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _native.invokeMethod('clearWifiSuggestions');
+    } catch (_) {}
+  }
+
+  /// Waits until Wi-Fi is switched on (user action in the system panel).
+  Future<bool> waitForWifi({Duration timeout = AppConst.wifiPanelWait}) async {
+    final deadline = DateTime.now().add(timeout);
+    while (DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 1200));
+      if (await wifiEnabled()) return true;
+    }
+    return false;
   }
 
   /// Android 10 and below need WRITE_EXTERNAL_STORAGE, Android 11+ needs the
@@ -364,6 +507,22 @@ class SessionController extends ChangeNotifier {
   Future<void> allowHotspot() async {
     hostPhase = HostPhase.enablingHotspot;
     notifyNow();
+    // LocalOnlyHotspot needs the Wi-Fi radio on; apps targeting Android 10+
+    // cannot toggle it themselves, so the user switches it on via the
+    // system panel and we continue automatically.
+    if (Platform.isAndroid && !(await wifiEnabled())) {
+      hostPhase = HostPhase.waitingWifi;
+      notifyNow();
+      await openWifiPanel();
+      final on = await waitForWifi();
+      if (!on) {
+        hostPhase = HostPhase.waitingWifi; // UI keeps retry/panel buttons
+        notifyNow();
+        return;
+      }
+      hostPhase = HostPhase.enablingHotspot;
+      notifyNow();
+    }
     // first try building the access point from inside the app (Android 8+)
     if (await _startAutoHotspot()) {
       hotspotMode = true;
@@ -376,6 +535,9 @@ class SessionController extends ChangeNotifier {
     } catch (_) {}
     _startIfacePoll();
   }
+
+  /// Re-opens the Wi-Fi panel while waiting for the user (host side).
+  Future<void> reopenWifiPanel() => openWifiPanel();
 
   /// Starts a local-only access point without leaving the app. Returns false
   /// when the device/OS/permissions don't allow it (manual fallback used).
@@ -620,6 +782,58 @@ class SessionController extends ChangeNotifier {
       return;
     }
     pendingPayload = payload;
+    // A hotspot session's QR carries the network credentials: make sure
+    // Wi-Fi is on (guided via the system panel) and join the host's access
+    // point automatically before connecting to it.
+    if (payload.ssid.isNotEmpty && Platform.isAndroid) {
+      joinPhase = JoinPhase.checking;
+      joinError = null;
+      notifyNow();
+      if (!(await wifiEnabled())) {
+        joinPhase = JoinPhase.wifiOff;
+        notifyNow();
+        await openWifiPanel();
+        final on = await waitForWifi();
+        if (joinPhase != JoinPhase.wifiOff) return; // user cancelled meanwhile
+        if (!on) {
+          joinPhase = JoinPhase.failed;
+          joinError = 'وای‌فای روشن نشد — آن را روشن کنید و کد را دوباره اسکن کنید';
+          notifyNow();
+          return;
+        }
+      }
+      joinPhase = JoinPhase.waitingNetwork;
+      notifyNow();
+      await joinWifiNetwork(payload.ssid, payload.pass ?? '');
+      final deadline = DateTime.now().add(AppConst.joinNetworkWait);
+      Object? lastError;
+      while (DateTime.now().isBefore(deadline)) {
+        if (joinPhase != JoinPhase.waitingNetwork && joinPhase != JoinPhase.connecting) {
+          return; // user cancelled (resetJoin)
+        }
+        final ip = await NetUtils.pickLanIPv4();
+        if (ip != null) {
+          joinPhase = JoinPhase.connecting;
+          notifyNow();
+          try {
+            await _openClient(payload);
+            return; // connected — phases handled inside
+          } catch (e) {
+            lastError = e;
+            // the network may still be switching (DHCP/roaming); keep polling
+            joinPhase = JoinPhase.waitingNetwork;
+            notifyNow();
+          }
+        }
+        await Future<void>.delayed(AppConst.ifacePoll);
+      }
+      joinPhase = JoinPhase.failed;
+      joinError = lastError == null
+          ? 'اتصال به شبکهٔ «${payload.ssid}» انجام نشد — وای‌فای را دستی به این شبکه وصل کنید و کد را دوباره اسکن کنید'
+          : '${_friendlyConnectError(lastError)} — اگر روی شبکهٔ «${payload.ssid}» نیستید، دستی وصل شوید';
+      notifyNow();
+      return;
+    }
     await _connectPayload(payload);
   }
 
@@ -633,29 +847,35 @@ class SessionController extends ChangeNotifier {
     joinError = null;
     notifyNow();
     try {
-      final dir = await _receivedDir();
-      final c = TransferClient(myName: deviceName, receivedDir: dir);
-      c
-        ..onSharedList = (l) {
-          remoteShared = l;
-          notifyNow();
-        }
-        ..onTask = _upsertTask
-        ..onReceived = _recordReceived
-        ..onClosed = _handleClientClosed;
-      client = c;
-      await c.connect(p.ip, p.port, p.token);
-      joinPhase = JoinPhase.connected;
-      snack('به ${c.serverName} وصل شدید', level: MsgLevel.success);
-      c.requestSharedList();
-      notifyNow();
-      await _autoConsumeShareQueueClient();
+      await _openClient(p);
     } catch (e) {
       joinPhase = JoinPhase.failed;
       joinError = _friendlyConnectError(e);
       snack(joinError!, level: MsgLevel.error);
       notifyNow();
     }
+  }
+
+  /// Creates the client and connects to the host. Throws on failure —
+  /// phase and error handling belong to the caller.
+  Future<void> _openClient(QrPayload p) async {
+    final dir = await _receivedDir();
+    final c = TransferClient(myName: deviceName, receivedDir: dir);
+    c
+      ..onSharedList = (l) {
+        remoteShared = l;
+        notifyNow();
+      }
+      ..onTask = _upsertTask
+      ..onReceived = _recordReceived
+      ..onClosed = _handleClientClosed;
+    client = c;
+    await c.connect(p.ip, p.port, p.token);
+    joinPhase = JoinPhase.connected;
+    snack('به ${c.serverName} وصل شدید', level: MsgLevel.success);
+    c.requestSharedList();
+    notifyNow();
+    await _autoConsumeShareQueueClient();
   }
 
   String _friendlyConnectError(Object e) {

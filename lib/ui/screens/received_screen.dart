@@ -7,55 +7,61 @@ import '../../core/models.dart';
 import '../../core/theme.dart';
 import '../../services/session_controller.dart';
 import '../../ui/widgets/common.dart';
+import '../../ui/widgets/file_icon.dart';
 
 /// Lists every file received by this device, with the real on-disk path
 /// (Download/Peyvand on Android, Downloads\Peyvand on Windows) so nothing
-/// stays hidden.
+/// stays hidden. Used as a tab inside the shell (embedded) or as a pushed
+/// page with its own AppBar.
 class ReceivedScreen extends StatelessWidget {
-  const ReceivedScreen({super.key});
+  const ReceivedScreen({super.key, this.embedded = false});
+  final bool embedded;
 
   @override
   Widget build(BuildContext context) {
     final ctrl = SessionController.I;
-    final t = T.of(context);
+    final body = SafeArea(
+      child: AnimatedBuilder(
+        animation: ctrl,
+        builder: (context, _) {
+          final dir = ctrl.receiveDirPath;
+          return ListView(
+            padding: EdgeInsets.fromLTRB(18, embedded ? 4 : 10, 18, 26),
+            children: [
+              if (embedded) const PageHeader('دریافتی‌ها'),
+              if (dir.isNotEmpty) _folderCard(context, ctrl, dir),
+              if (!ctrl.storageOnPublicDir && Platform.isAndroid && ctrl.received.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                InfoBanner(
+                  text: 'دسترسی حافظه داده نشده؛ فایل‌ها در حافظهٔ خصوصی اپ ذخیره می‌شوند. با دادن دسترسی، از این به بعد در Download/Peyvand ذخیره می‌شود.',
+                  level: MsgLevel.warn,
+                  onClose: () {
+                    ctrl.ensureStorageAccess().then((_) => ctrl.notifyNow());
+                  },
+                ),
+              ],
+              const SizedBox(height: 10),
+              if (ctrl.received.isEmpty)
+                const EmptyHint(
+                  'هنوز فایلی دریافت نشده است — فایل‌های گرفته‌شده با مسیر کامل این‌جا فهرست می‌شوند',
+                  icon: Icons.download_rounded,
+                )
+              else
+                ...ctrl.received.reversed.map((f) => _fileRow(context, ctrl, f)),
+            ],
+          );
+        },
+      ),
+    );
+    if (embedded) return body;
     return Scaffold(
       appBar: AppBar(title: const Text('فایل‌های دریافتی')),
-      body: SafeArea(
-        child: AnimatedBuilder(
-          animation: ctrl,
-          builder: (context, _) {
-            final dir = ctrl.receiveDirPath;
-            return ListView(
-              padding: const EdgeInsets.fromLTRB(18, 10, 18, 26),
-              children: [
-                if (dir.isNotEmpty) _folderCard(context, ctrl, t, dir),
-                if (!ctrl.storageOnPublicDir && Platform.isAndroid && ctrl.received.isNotEmpty) ...[
-                  const SizedBox(height: 10),
-                  InfoBanner(
-                    text: 'دسترسی حافظه داده نشده؛ فایل‌ها در حافظهٔ خصوصی اپ ذخیره می‌شوند. با دادن دسترسی، از این به بعد در Download/Peyvand ذخیره می‌شود.',
-                    level: MsgLevel.warn,
-                    onClose: () {
-                      ctrl.ensureStorageAccess().then((_) => ctrl.notifyNow());
-                    },
-                  ),
-                ],
-                const SizedBox(height: 10),
-                if (ctrl.received.isEmpty)
-                  const EmptyHint(
-                    'هنوز فایلی دریافت نشده است — فایل‌های گرفته‌شده با مسیر کامل این‌جا فهرست می‌شوند',
-                    icon: Icons.download_rounded,
-                  )
-                else
-                  ...ctrl.received.reversed.map((f) => _fileRow(context, ctrl, t, f)),
-              ],
-            );
-          },
-        ),
-      ),
+      body: body,
     );
   }
 
-  Widget _folderCard(BuildContext context, SessionController ctrl, T t, String dir) {
+  Widget _folderCard(BuildContext context, SessionController ctrl, String dir) {
+    final t = T.of(context);
     return SoftCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -89,7 +95,8 @@ class ReceivedScreen extends StatelessWidget {
     );
   }
 
-  Widget _fileRow(BuildContext context, SessionController ctrl, T t, ReceivedFile f) {
+  Widget _fileRow(BuildContext context, SessionController ctrl, ReceivedFile f) {
+    final t = T.of(context);
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -103,7 +110,7 @@ class ReceivedScreen extends StatelessWidget {
         children: [
           Row(
             children: [
-              Icon(_iconFor(f.name), size: 16, color: t.accent),
+              FileTypeIcon(name: f.name),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
@@ -147,29 +154,6 @@ class ReceivedScreen extends StatelessWidget {
         ],
       ),
     );
-  }
-
-  IconData _iconFor(String name) {
-    final lower = name.toLowerCase();
-    if (RegExp(r'\.(png|jpe?g|gif|webp|bmp|svg)$').hasMatch(lower)) {
-      return Icons.image_rounded;
-    }
-    if (RegExp(r'\.(mp4|mkv|avi|mov|webm)$').hasMatch(lower)) {
-      return Icons.movie_rounded;
-    }
-    if (RegExp(r'\.(mp3|wav|ogg|m4a|flac)$').hasMatch(lower)) {
-      return Icons.music_note_rounded;
-    }
-    if (RegExp(r'\.(zip|rar|7z|tar|gz)$').hasMatch(lower)) {
-      return Icons.folder_zip_rounded;
-    }
-    if (RegExp(r'\.(pdf)$').hasMatch(lower)) {
-      return Icons.picture_as_pdf_rounded;
-    }
-    if (RegExp(r'\.(apk|exe|msi|bat)$').hasMatch(lower)) {
-      return Icons.android_rounded;
-    }
-    return Icons.insert_drive_file_rounded;
   }
 
   String _month(int m) {

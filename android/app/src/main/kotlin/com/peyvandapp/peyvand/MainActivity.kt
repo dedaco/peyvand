@@ -1,10 +1,14 @@
 package com.peyvandapp.peyvand
 
 import android.content.Context
+import android.content.Intent
+import android.net.wifi.WifiConfiguration
 import android.net.wifi.WifiManager
+import android.net.wifi.WifiNetworkSuggestion
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -18,6 +22,14 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "getSdkInt" -> result.success(Build.VERSION.SDK_INT)
+                    "isWifiEnabled" -> result.success(isWifiEnabled())
+                    "openWifiPanel" -> result.success(openWifiPanel())
+                    "joinWifiNetwork" -> {
+                        val ssid = call.argument<String>("ssid") ?: ""
+                        val pass = call.argument<String>("pass") ?: ""
+                        result.success(joinWifiNetwork(ssid, pass))
+                    }
+                    "clearWifiSuggestions" -> result.success(clearWifiSuggestions())
                     "startLocalOnlyHotspot" -> startHotspot(result)
                     "stopLocalOnlyHotspot" -> {
                         stopHotspotInternal()
@@ -100,6 +112,87 @@ class MainActivity : FlutterActivity() {
             hotspotReservation?.close()
         } catch (_: Exception) {}
         hotspotReservation = null
+    }
+
+    /** Wi-Fi radio state (LocalOnlyHotspot and joining both need it on). */
+    private fun isWifiEnabled(): Boolean {
+        return try {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            wm.isWifiEnabled
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    /** Opens the system Wi-Fi panel (API 29+) or wireless settings. */
+    private fun openWifiPanel(): Boolean {
+        return try {
+            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                Intent(Settings.Panel.ACTION_WIFI)
+            } else {
+                Intent(Settings.ACTION_WIRELESS_SETTINGS)
+            }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+            true
+        } catch (_: Exception) {
+            try {
+                val fallback = Intent(Settings.ACTION_WIFI_SETTINGS)
+                fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(fallback)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
+
+    /**
+     * Joins the given network: Wi-Fi suggestions on Android 10+ (system
+     * connects when the network is in range) or the classic add/enable API on
+     * Android 8..9. An empty pass means an open network.
+     */
+    private fun joinWifiNetwork(ssid: String, pass: String): Boolean {
+        if (ssid.isEmpty()) return false
+        return try {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val builder = WifiNetworkSuggestion.Builder().setSsid(ssid)
+                if (pass.isNotEmpty()) builder.setWpa2Passphrase(pass)
+                wm.addNetworkSuggestions(arrayListOf(builder.build())) ==
+                    WifiManager.STATUS_NETWORK_SUGGESTIONS_SUCCESS
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                @Suppress("DEPRECATION")
+                val cfg = WifiConfiguration()
+                cfg.SSID = "\"" + ssid + "\""
+                if (pass.isNotEmpty()) cfg.preSharedKey = "\"" + pass + "\""
+                val netId = wm.addNetwork(cfg)
+                if (netId == -1) {
+                    false
+                } else {
+                    wm.disconnect()
+                    wm.enableNetwork(netId, true)
+                    wm.reconnect()
+                }
+            } else {
+                false
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /** Drops our Wi-Fi suggestions (called when a client session ends). */
+    private fun clearWifiSuggestions(): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+                wm.removeAllNetworkSuggestions()
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     override fun onDestroy() {

@@ -4,6 +4,7 @@ import '../../core/models.dart';
 import '../../core/theme.dart';
 import '../../services/session_controller.dart';
 import '../../ui/widgets/common.dart';
+import '../../ui/widgets/file_icon.dart';
 
 /// Shared transfer screen — used by both the hosting side and the joining side.
 class TransferScreen extends StatelessWidget {
@@ -196,7 +197,7 @@ class TransferScreen extends StatelessWidget {
       ),
       child: Row(
         children: [
-          Icon(Icons.insert_drive_file_rounded, size: 16, color: t.blue),
+          FileTypeIcon(name: s.name, size: 30),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
@@ -233,7 +234,7 @@ class TransferScreen extends StatelessWidget {
                 decoration: BoxDecoration(color: t.surface2, borderRadius: BorderRadius.circular(12)),
                 child: Row(
                   children: [
-                    Icon(Icons.download_done_rounded, size: 16, color: t.accent),
+                    FileTypeIcon(name: x.fileName, size: 30),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
@@ -256,7 +257,7 @@ class TransferScreen extends StatelessWidget {
               decoration: BoxDecoration(color: t.surface2, borderRadius: BorderRadius.circular(12)),
               child: Row(
                 children: [
-                  Icon(Icons.download_done_rounded, size: 16, color: t.accent),
+                  FileTypeIcon(name: f.name, size: 30),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Column(

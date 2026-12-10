@@ -6,13 +6,50 @@ import '../../services/session_controller.dart';
 import '../../ui/widgets/common.dart';
 
 class HistoryScreen extends StatelessWidget {
-  const HistoryScreen({super.key});
+  const HistoryScreen({super.key, this.embedded = false});
+  final bool embedded;
 
   @override
   Widget build(BuildContext context) {
     final ctrl = SessionController.I;
     final t = T.of(context);
 
+    final body = SafeArea(
+      child: AnimatedBuilder(
+        animation: ctrl,
+        builder: (context, _) {
+          if (ctrl.history.isEmpty) {
+            return ListView(
+              padding: EdgeInsets.fromLTRB(18, embedded ? 4 : 18, 18, 18),
+              children: [
+                if (embedded) const PageHeader('تاریخچه'),
+                const SizedBox(height: 12),
+                const EmptyHint(
+                  'هنوز انتقالی انجام نشده است — اولین جلسه را شروع کنید',
+                  icon: Icons.history_rounded,
+                ),
+              ],
+            );
+          }
+          return ListView(
+            padding: EdgeInsets.fromLTRB(18, embedded ? 4 : 18, 18, 18),
+            children: [
+              if (embedded)
+                PageHeader(
+                  'تاریخچه',
+                  trailing: IconButton(
+                    tooltip: 'پاک کردن تاریخچه',
+                    onPressed: () => _confirmClear(context, ctrl),
+                    icon: const Icon(Icons.delete_outline_rounded, size: 20),
+                  ),
+                ),
+              ...ctrl.history.map((h) => _row(context, t, h)),
+            ],
+          );
+        },
+      ),
+    );
+    if (embedded) return body;
     return Scaffold(
       appBar: AppBar(
         title: const Text('تاریخچهٔ انتقال‌ها'),
@@ -20,47 +57,28 @@ class HistoryScreen extends StatelessWidget {
           if (ctrl.history.isNotEmpty)
             IconButton(
               tooltip: 'پاک کردن تاریخچه',
-              onPressed: () async {
-                final ok = await showDialog<bool>(
-                  context: context,
-                  builder: (ctx) => AlertDialog(
-                    title: const Text('پاک کردن تاریخچه؟'),
-                    content: const Text('همهٔ رکوردهای انتقال برای همیشه حذف می‌شوند.'),
-                    actions: [
-                      TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('انصراف')),
-                      ElevatedButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('پاک کن')),
-                    ],
-                  ),
-                );
-                if (ok == true) ctrl.clearHistory();
-              },
+              onPressed: () => _confirmClear(context, ctrl),
               icon: const Icon(Icons.delete_outline_rounded, size: 20),
             ),
         ],
       ),
-      body: SafeArea(
-        child: AnimatedBuilder(
-          animation: ctrl,
-          builder: (context, _) {
-            if (ctrl.history.isEmpty) {
-              return ListView(
-                padding: const EdgeInsets.all(18),
-                children: const [
-                  EmptyHint(
-                    'هنوز انتقالی انجام نشده است — اولین جلسه را شروع کنید',
-                    icon: Icons.history_rounded,
-                  ),
-                ],
-              );
-            }
-            return ListView(
-              padding: const EdgeInsets.all(18),
-              children: ctrl.history.map((h) => _row(context, t, h)).toList(),
-            );
-          },
-        ),
+      body: body,
+    );
+  }
+
+  Future<void> _confirmClear(BuildContext context, SessionController ctrl) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('پاک کردن تاریخچه؟'),
+        content: const Text('همهٔ رکوردهای انتقال برای همیشه حذف می‌شوند.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('انصراف')),
+          ElevatedButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('پاک کن')),
+        ],
       ),
     );
+    if (ok == true) ctrl.clearHistory();
   }
 
   Widget _row(BuildContext context, T t, HistoryEntry h) {

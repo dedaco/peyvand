@@ -4,8 +4,9 @@ import 'package:flutter/material.dart';
 
 import 'core/theme.dart';
 import 'services/session_controller.dart';
+import 'ui/screens/app_shell.dart';
 import 'ui/screens/desktop_shell.dart';
-import 'ui/screens/home_screen.dart';
+import 'ui/screens/onboarding_screen.dart';
 import 'ui/screens/share_screen.dart';
 import 'ui/widgets/common.dart';
 
@@ -56,12 +57,17 @@ class _RootPicker extends StatelessWidget {
     return AnimatedBuilder(
       animation: ctrl,
       builder: (context, _) {
+        // First launch on Android: the guided permission flow before anything
+        // else so the camera/storage/network prompts have context.
+        if (Platform.isAndroid && !ctrl.onboarded) {
+          return const OnboardingScreen();
+        }
         // When Android hands files over via the system Share sheet, the
         // dedicated share landing screen becomes the entry point.
         if (ctrl.shareQueue.isNotEmpty) {
           return const ShareScreen();
         }
-        return const HomeScreen();
+        return const AppShell();
       },
     );
   }

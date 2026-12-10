@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../../core/models.dart';
 import '../../core/theme.dart';
 import '../../services/session_controller.dart';
+import 'file_icon.dart';
 
 /// Rounded white card used across the app (mockup: .card).
 class SoftCard extends StatelessWidget {
@@ -198,6 +199,31 @@ class SectionTitle extends StatelessWidget {
   }
 }
 
+/// Big page title used by tab pages inside the app shell (no AppBar there).
+class PageHeader extends StatelessWidget {
+  const PageHeader(this.title, {super.key, this.trailing});
+  final String title;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = T.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(2, 18, 2, 4),
+      child: Row(
+        children: [
+          Text(
+            title,
+            style: TextStyle(fontFamily: 'Vazirmatn', fontSize: 21, fontWeight: FontWeight.w800, color: t.text),
+          ),
+          const Spacer(),
+          if (trailing != null) trailing!,
+        ],
+      ),
+    );
+  }
+}
+
 /// Info banner (mockup: .banner).
 class InfoBanner extends StatelessWidget {
   const InfoBanner({super.key, required this.text, this.level = MsgLevel.info, this.onClose});
@@ -300,8 +326,9 @@ class TaskTile extends StatelessWidget {
         children: [
           Row(
             children: [
-              Icon(out ? Icons.upload_rounded : Icons.download_rounded, size: 17, color: out ? t.blue : t.accent),
-              const SizedBox(width: 8),
+              // icon follows the file type, direction is marked separately
+              FileTypeIcon(name: task.fileName),
+              const SizedBox(width: 10),
               Expanded(
                 child: Text(
                   task.fileName,
@@ -310,11 +337,14 @@ class TaskTile extends StatelessWidget {
                   style: TextStyle(fontFamily: 'Vazirmatn', fontSize: 13, fontWeight: FontWeight.w700, color: t.text),
                 ),
               ),
-              if (active && onCancel != null)
+              Icon(out ? Icons.upload_rounded : Icons.download_rounded, size: 15, color: out ? t.blue : t.accent),
+              if (active && onCancel != null) ...[
+                const SizedBox(width: 8),
                 GestureDetector(
                   onTap: onCancel,
                   child: Icon(Icons.close, size: 15, color: t.text2),
                 ),
+              ],
             ],
           ),
           const SizedBox(height: 4),

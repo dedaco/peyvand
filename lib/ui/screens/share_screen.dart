@@ -4,6 +4,7 @@ import '../../core/models.dart';
 import '../../core/theme.dart';
 import '../../services/session_controller.dart';
 import '../../ui/widgets/common.dart';
+import '../../ui/widgets/file_icon.dart';
 import 'host_screen.dart';
 import 'join_screen.dart';
 
@@ -77,7 +78,7 @@ class ShareScreen extends StatelessWidget {
                       ),
                       child: Row(
                         children: [
-                          Icon(Icons.insert_drive_file_rounded, size: 16, color: t.accent),
+                          FileTypeIcon(name: p.split('/').last, size: 30),
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(

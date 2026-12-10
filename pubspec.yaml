@@ -1,7 +1,7 @@
 name: peyvand
 description: "Peyvand (پیوند) — Secure LAN file transfer between phones and Windows PCs."
 publish_to: 'none'
-version: 0.2.0+2
+version: 0.3.0+3
 
 environment:
   sdk: '>=3.5.0 <4.0.0'
