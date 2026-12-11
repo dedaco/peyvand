@@ -67,6 +67,25 @@ class SettingsScreen extends StatelessWidget {
               ),
               const SizedBox(height: 12),
               SoftCard(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'مهاجرت از ShareIt و محدودیت هات‌اسپات',
+                      style: TextStyle(fontFamily: 'Vazirmatn', fontSize: 13.5, fontWeight: FontWeight.w800, color: t.text),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'روی برخی گوشی‌ها (معمولاً سامسونگ با One UI) سیستم ساخت هات‌اسپات را به داشتن سیم‌کارت و دیتای فعال گره می‌زند؛ به همین دلیل حتی ShareIt هم روی این گوشی‌ها نمی‌تواند هات‌اسپات بسازد — این محدودیت دستگاه است، نه برنامه.\n\n'
+                      '«پیوند» از نسخهٔ ۱٫۰٫۴ وقتی هات‌اسپات رد شد، خودکار از Wi‑Fi Direct استفاده می‌کند — همان ترنسپورتی که ShareIt به کار می‌برد — پس روی همین گوشی‌ها هم بدون هات‌اسپات کار می‌کند.\n\n'
+                      'هماهنگی مستقیم با خود ShareIt ممکن نیست (پروتکلش اختصاصی و بسته است)، اما مهاجرت ساده است: «پیوند» را روی هر دو دستگاه نصب کنید؛ عادت اتصال همان است و بدون هیچ تنظیمی جابه‌جا می‌شوید.',
+                      style: TextStyle(fontFamily: 'Vazirmatn', fontSize: 11, height: 1.9, color: t.text2),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              SoftCard(
                 padding: EdgeInsets.zero,
                 child: Column(
                   children: [
@@ -84,7 +103,7 @@ class SettingsScreen extends StatelessWidget {
               const SizedBox(height: 18),
               Center(
                 child: Text(
-                  'پیوند · نسخهٔ ۰.۳.۰',
+                  'پیوند · نسخهٔ ۰.۵.۰',
                   style: TextStyle(fontFamily: 'Vazirmatn', fontSize: 11, color: t.text2.withValues(alpha: .8)),
                 ),
               ),

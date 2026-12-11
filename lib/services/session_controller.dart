@@ -95,6 +95,11 @@ class SessionController extends ChangeNotifier {
   /// last failure reason reported by the native hotspot callback
   String hotspotLastError = '';
 
+  /// which AP mechanism won: 'hotspot' (LocalOnlyHotspot), 'wifidirect'
+  /// (P2P group — the ShareIt-style transport) or 'manual' (system hotspot
+  /// the user switched on). Shown in the QR card so the user knows the mode.
+  String apMechanism = '';
+
   // ── throttled notifications ──
   bool _dirty = false;
   Timer? _notifyTimer;
@@ -553,6 +558,45 @@ class SessionController extends ChangeNotifier {
     peers.clear();
     tasks.clear();
     hotspotMode = false;
+    apMechanism = '';
+  }
+
+  /// Role-aware permission gate — the home screen calls it when the user
+  /// picks a mode. Host: nearby/location (for the AP) + notifications; join
+  /// additionally needs the camera for the QR scanner. Non-blocking: the
+  /// flows re-request contextually if something is still denied.
+  Future<void> ensureRolePermissions({required bool host}) async {
+    if (!Platform.isAndroid) return;
+    final missing = <String>[];
+    // nearby-devices (13+) or location (≤12L): building the AP + Wi-Fi scans
+    bool network = true;
+    try {
+      final sdk = await sdkInt;
+      if (sdk >= 33) {
+        final st = await Permission.nearbyWifiDevices.request();
+        network = st.isGranted;
+      } else {
+        final st = await Permission.locationWhenInUse.request();
+        network = st.isGranted;
+      }
+    } catch (_) {}
+    if (!network) missing.add('دستگاه‌های نزدیک');
+    try {
+      final st = await Permission.notification.request();
+      if (!st.isGranted) missing.add('اعلان‌ها');
+    } catch (_) {}
+    if (!host) {
+      try {
+        final st = await Permission.camera.request();
+        if (!st.isGranted) missing.add('دوربین');
+      } catch (_) {}
+    }
+    if (missing.isNotEmpty) {
+      snack(
+        'این دسترسی‌ها داده نشد: ${missing.join('، ')} — بخش‌های مرتبط کار نمی‌کنند؛ از «تنظیمات» می‌توانید دوباره درخواست کنید',
+        level: MsgLevel.warn,
+      );
+    }
   }
 
   Future<void> startHosting() async {
@@ -625,17 +669,29 @@ class SessionController extends ChangeNotifier {
     if (await _startAutoHotspot()) {
       hotspotMode = true;
       hotspotLastError = '';
+      apMechanism = 'hotspot';
       _startIfacePoll();
       return;
     }
-    // fallback: the system refused the in-app AP (permission/device policy)
-    // → send the user straight to the hotspot page; the poll continues and
-    // binds the server as soon as an AP interface appears
+    // next: Wi-Fi Direct — the same transport ShareIt-class apps use; works
+    // on devices whose hotspot/tethering path is blocked by device policy
+    // (e.g. Samsung models tying it to an active SIM/data plan)
+    if (await _startWifiDirectAp()) {
+      hotspotMode = true;
+      hotspotLastError = '';
+      apMechanism = 'wifidirect';
+      _startIfacePoll();
+      return;
+    }
+    // fallback: the system refused both in-app mechanisms → send the user
+    // straight to the hotspot page; the poll continues and binds the server
+    // as soon as an AP interface appears
     hotspotLastError = hotspotLastError.isEmpty ? 'سیستم اجازهٔ ساخت هات‌اسپات درون‌برنامه‌ای را نداد' : hotspotLastError;
     snack(
-      'هات‌اسپات خودکار ممکن نشد — در صفحه‌ای که باز شد هات‌اسپات را روشن کنید؛ نام و رمز آن را هم در کادر «مشخصات هات‌اسپات» بنویسید تا در کد QR بیاید',
+      'هات‌اسپات خودکار و Wi-Fi Direct ممکن نشد — در صفحه‌ای که باز شد هات‌اسپات را روشن کنید؛ نام و رمز آن را در کادر «مشخصات هات‌اسپات» بنویسید تا در کد QR بیاید',
       level: MsgLevel.warn,
     );
+    apMechanism = 'manual';
     bool opened = false;
     try {
       await const AndroidIntent(action: 'android.settings.TETHER_SETTINGS').launch();
@@ -670,25 +726,33 @@ class SessionController extends ChangeNotifier {
     } catch (_) {}
   }
 
+  /// nearby-devices (13+) or location (9..12L) — required by the AP
+  /// reservation, Wi-Fi Direct groups and Wi-Fi scans alike.
+  Future<bool> _ensureApPermission() async {
+    final sdk = await sdkInt;
+    if (sdk >= 33) {
+      if (!(await Permission.nearbyWifiDevices.isGranted)) {
+        final st = await Permission.nearbyWifiDevices.request();
+        if (!st.isGranted) return false;
+      }
+    } else {
+      if (!(await Permission.locationWhenInUse.isGranted)) {
+        final st = await Permission.locationWhenInUse.request();
+        if (!st.isGranted) return false;
+      }
+    }
+    return true;
+  }
+
   /// Starts a local-only access point without leaving the app. Returns false
-  /// when the device/OS/permissions don't allow it (manual fallback used).
+  /// when the device/OS/permissions don't allow it (Wi-Fi Direct/manual
+  /// fallback used).
   Future<bool> _startAutoHotspot() async {
     if (!Platform.isAndroid) return false;
     try {
       final sdk = await sdkInt;
       if (sdk < 26) return false;
-      // startLocalOnlyHotspot needs nearby-devices (13+) or location (9..12L)
-      if (sdk >= 33) {
-        if (!(await Permission.nearbyWifiDevices.isGranted)) {
-          final st = await Permission.nearbyWifiDevices.request();
-          if (!st.isGranted) return false;
-        }
-      } else {
-        if (!(await Permission.locationWhenInUse.isGranted)) {
-          final st = await Permission.locationWhenInUse.request();
-          if (!st.isGranted) return false;
-        }
-      }
+      if (!(await _ensureApPermission())) return false;
       final res = await _native.invokeMethod<Map<Object?, Object?>>('startLocalOnlyHotspot');
       final ssid = res?['ssid']?.toString() ?? '';
       final pass = res?['pass']?.toString() ?? '';
@@ -706,11 +770,47 @@ class SessionController extends ChangeNotifier {
     }
   }
 
+  /// Wi-Fi Direct group (Android 8.1+, Group Owner) — the same transport
+  /// ShareIt-class apps use. Bypasses tethering policy that blocks the
+  /// hotspot path on some devices. Android 9+ picks our own SSID/passphrase
+  /// so the QR always carries complete credentials.
+  Future<bool> _startWifiDirectAp() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      final sdk = await sdkInt;
+      if (sdk < 27) return false;
+      if (!(await _ensureApPermission())) return false;
+      final res = await _native
+          .invokeMethod<Map<Object?, Object?>>('startWifiDirectGroup')
+          .timeout(const Duration(seconds: 32));
+      final ssid = res?['ssid']?.toString() ?? '';
+      final pass = res?['pass']?.toString() ?? '';
+      if (ssid.isEmpty || pass.isEmpty) {
+        try {
+          await _native.invokeMethod('stopWifiDirectGroup');
+        } catch (_) {}
+        return false;
+      }
+      hotspotSsidInput = ssid;
+      hotspotPassInput = pass;
+      hotspotAuto = true;
+      return true;
+    } catch (_) {
+      try {
+        await _native.invokeMethod('stopWifiDirectGroup');
+      } catch (_) {}
+      return false;
+    }
+  }
+
   Future<void> _stopAutoHotspot() async {
     if (!hotspotAuto) return;
     hotspotAuto = false;
     try {
       await _native.invokeMethod('stopLocalOnlyHotspot');
+    } catch (_) {}
+    try {
+      await _native.invokeMethod('stopWifiDirectGroup');
     } catch (_) {}
   }
 

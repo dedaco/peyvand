@@ -380,7 +380,9 @@ class _HostScreenState extends State<HostScreen> {
           const SizedBox(height: 12),
           Text(
             hot
-                ? 'رمز هات‌اسپات داخل همین کد است؛ گیرنده بدون تایپ وصل می‌شود — کد پس از هر جلسه عوض می‌شود'
+                ? (ctrl.apMechanism == 'wifidirect'
+                    ? 'اتصال Wi‑Fi Direct (بدون هات‌اسپات سیستمی) — رمز داخل کد است و گیرنده بدون تایپ وصل می‌شود'
+                    : 'رمز هات‌اسپات داخل همین کد است؛ گیرنده بدون تایپ وصل می‌شود — کد پس از هر جلسه عوض می‌شود')
                 : 'گیرنده‌ها با «پیوستن» این کد را اسکن می‌کنند؛ آدرس و رمز جلسه داخل کد است',
             textAlign: TextAlign.center,
             style: TextStyle(fontFamily: 'Vazirmatn', fontSize: 11.5, height: 1.8, color: t.text2),

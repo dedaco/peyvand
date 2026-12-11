@@ -1,11 +1,16 @@
 package com.peyvandapp.peyvand
 
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.location.LocationManager
 import android.net.wifi.WifiConfiguration
 import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSuggestion
+import android.net.wifi.p2p.WifiP2pConfig
+import android.net.wifi.p2p.WifiP2pGroup
+import android.net.wifi.p2p.WifiP2pManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -20,6 +25,18 @@ class MainActivity : FlutterActivity() {
     // the Wi-Fi suggestion we registered for the client auto-join; kept so we
     // can remove exactly ours later (removeAllNetworkSuggestions needs API 31)
     private var wifiSuggestion: WifiNetworkSuggestion? = null
+
+    // Wi-Fi Direct group (the transport ShareIt-class apps use) — fallback for
+    // devices whose hotspot/tethering path is blocked by device policy
+    private var p2pManager: WifiP2pManager? = null
+    private var p2pChannel: WifiP2pManager.Channel? = null
+    private var p2pReceiver: BroadcastReceiver? = null
+    private var p2pPending: MethodChannel.Result? = null
+    private var p2pAnswered = false
+    private val p2pHandler = Handler(Looper.getMainLooper())
+    private val p2pTimeout = Runnable {
+        answerP2p("", "", "p2p_timeout: group did not form within 25s")
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -41,6 +58,11 @@ class MainActivity : FlutterActivity() {
                     "startLocalOnlyHotspot" -> startHotspot(result)
                     "stopLocalOnlyHotspot" -> {
                         stopHotspotInternal()
+                        result.success(true)
+                    }
+                    "startWifiDirectGroup" -> startWifiDirect(result)
+                    "stopWifiDirectGroup" -> {
+                        stopWifiDirectInternal()
                         result.success(true)
                     }
                     else -> result.notImplemented()
@@ -274,8 +296,150 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    /**
+     * Creates a Wi-Fi Direct group with this device as Group Owner — the same
+     * transport ShareIt-class apps use. Works on devices where the hotspot/
+     * tethering path is blocked (Samsung/One UI ties it to an active SIM/data
+     * plan). Android 9+: we pick the SSID/passphrase ourselves so the QR
+     * always carries credentials; 8.1..8.x: read the system-generated ones.
+     * The answer arrives from the connection broadcast / group-info poll.
+     */
+    private fun startWifiDirect(result: MethodChannel.Result) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O_MR1) {
+            result.error("unsupported", "wifi-direct needs Android 8.1+", null)
+            return
+        }
+        if (p2pPending != null) {
+            result.error("already_running", "wifi-direct group already starting", null)
+            return
+        }
+        val m = try {
+            applicationContext.getSystemService(Context.WIFI_P2P_SERVICE) as? WifiP2pManager
+        } catch (_: Exception) { null }
+        if (m == null) {
+            result.error("p2p_init_failed", "WifiP2pManager unavailable", null)
+            return
+        }
+        val ch = try { m.initialize(applicationContext, Looper.getMainLooper(), null) } catch (_: Exception) { null }
+        if (ch == null) {
+            result.error("p2p_init_failed", "WifiP2pManager.initialize failed", null)
+            return
+        }
+        p2pManager = m
+        p2pChannel = ch
+        p2pPending = result
+        p2pAnswered = false
+        registerP2pReceiver()
+        // never leave the Dart caller waiting forever
+        p2pHandler.postDelayed(p2pTimeout, 25000)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val pass = randomPass()
+            val cfg = WifiP2pConfig.Builder()
+                .setNetworkName("DIRECT-PV-PEYVAND")
+                .setPassphrase(pass)
+                .build()
+            m.createGroup(ch, cfg, object : WifiP2pManager.ActionListener {
+                override fun onSuccess() { pollP2pGroup(6) }
+                override fun onFailure(reason: Int) {
+                    answerP2p("", "", "p2p_failed: reason $reason")
+                }
+            })
+        } else {
+            m.createGroup(ch, object : WifiP2pManager.ActionListener {
+                override fun onSuccess() { pollP2pGroup(6) }
+                override fun onFailure(reason: Int) {
+                    answerP2p("", "", "p2p_failed: reason $reason")
+                }
+            })
+        }
+    }
+
+    /** Polls group info a few times until the GO group is up (broadcasts can
+     *  be delayed on some OEM builds); the receiver answers too, whichever
+     *  path sees the group first wins. */
+    private fun pollP2pGroup(attempts: Int) {
+        if (attempts <= 0 || p2pAnswered) return
+        val m = p2pManager ?: return
+        val ch = p2pChannel ?: return
+        try {
+            m.requestGroupInfo(ch) { g: WifiP2pGroup? ->
+                if (p2pAnswered) return@requestGroupInfo
+                if (g != null && g.isGroupOwner) {
+                    val ssid = g.networkName ?: ""
+                    val pass = try { g.passphrase ?: "" } catch (_: Throwable) { "" }
+                    answerP2p(ssid, pass, null)
+                } else {
+                    p2pHandler.postDelayed({ pollP2pGroup(attempts - 1) }, 1500)
+                }
+            }
+        } catch (_: Exception) {}
+    }
+
+    /** Connection broadcasts (also delivered once right after registering). */
+    private fun registerP2pReceiver() {
+        if (p2pReceiver != null) return
+        val m = p2pManager ?: return
+        val ch = p2pChannel ?: return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action != WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION) return
+                if (p2pAnswered) return
+                try {
+                    m.requestGroupInfo(ch) { g: WifiP2pGroup? ->
+                        if (p2pAnswered) return@requestGroupInfo
+                        if (g != null && g.isGroupOwner) {
+                            val ssid = g.networkName ?: ""
+                            val pass = try { g.passphrase ?: "" } catch (_: Throwable) { "" }
+                            answerP2p(ssid, pass, null)
+                        }
+                    }
+                } catch (_: Exception) {}
+            }
+        }
+        // system (protected) broadcast — no RECEIVER_EXPORTED flag needed
+        applicationContext.registerReceiver(receiver, IntentFilter(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION))
+        p2pReceiver = receiver
+    }
+
+    private fun answerP2p(ssid: String, pass: String, err: String?) {
+        if (p2pAnswered) return
+        p2pAnswered = true
+        p2pHandler.removeCallbacks(p2pTimeout)
+        val r = p2pPending
+        p2pPending = null
+        if (r == null) return
+        if (err != null) r.error("p2p_failed", err, null) else r.success(mapOf("ssid" to ssid, "pass" to pass))
+    }
+
+    private fun randomPass(): String {
+        val chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789"
+        return (1..12).map { chars.random() }.joinToString("")
+    }
+
+    private fun stopWifiDirectInternal() {
+        answerP2p("", "", null) // resolves a still-pending start (caller moved on)
+        try {
+            val r = p2pReceiver
+            if (r != null) applicationContext.unregisterReceiver(r)
+        } catch (_: Exception) {}
+        p2pReceiver = null
+        try {
+            val m = p2pManager
+            val ch = p2pChannel
+            if (m != null && ch != null) {
+                m.removeGroup(ch, object : WifiP2pManager.ActionListener {
+                    override fun onSuccess() {}
+                    override fun onFailure(reason: Int) {}
+                })
+            }
+        } catch (_: Exception) {}
+        p2pManager = null
+        p2pChannel = null
+    }
+
     override fun onDestroy() {
         stopHotspotInternal()
+        stopWifiDirectInternal()
         super.onDestroy()
     }
 }

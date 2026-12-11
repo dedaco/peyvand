@@ -30,9 +30,12 @@ class HomeScreen extends StatelessWidget {
                 title: 'میزبانی',
                 subtitle: 'این گوشی سرور می‌شود؛ گیرنده‌ها با کد وصل می‌شوند',
                 icon: Icons.wifi_tethering_rounded,
-                onTap: () {
+                onTap: () async {
+                  final nav = Navigator.of(context);
+                  // role-aware permissions: nearby + notifications (no camera)
+                  await ctrl.ensureRolePermissions(host: true);
                   ctrl.startHosting();
-                  Navigator.of(context).push(MaterialPageRoute(builder: (_) => const HostScreen()));
+                  nav.push(MaterialPageRoute(builder: (_) => const HostScreen()));
                 },
               ),
               const SizedBox(height: 12),
@@ -40,9 +43,12 @@ class HomeScreen extends StatelessWidget {
                 title: 'پیوستن',
                 subtitle: 'کد نمایش‌داده‌شده روی گوشی میزبان را اسکن کنید',
                 icon: Icons.qr_code_scanner_rounded,
-                onTap: () {
+                onTap: () async {
+                  final nav = Navigator.of(context);
+                  // role-aware permissions: nearby + notifications + camera
+                  await ctrl.ensureRolePermissions(host: false);
                   ctrl.startJoining();
-                  Navigator.of(context).push(MaterialPageRoute(builder: (_) => const JoinScreen()));
+                  nav.push(MaterialPageRoute(builder: (_) => const JoinScreen()));
                 },
               ),
               if (ctrl.shareQueue.isNotEmpty) ...[
