@@ -116,7 +116,7 @@ class TransferScreen extends StatelessWidget {
           ? 'کد میزبانی فعال است — منتظر گیرنده‌ها…'
           : 'متصل به: ${ctrl.peers.map((p) => p.name).join('، ')}';
     } else {
-      text = 'میزبان: ${ctrl.serverNameLabel}${ctrl.pendingPayload != null ? ' · ${ctrl.pendingPayload!.ip}' : ''}';
+      text = 'میزبان: ${ctrl.serverNameLabel}';
     }
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),

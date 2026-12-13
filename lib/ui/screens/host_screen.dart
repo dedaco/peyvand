@@ -199,10 +199,7 @@ class _HostScreenState extends State<HostScreen> {
       case HostPhase.wifi:
         icon = _Dot(color: t.accent);
         title = Text('وای‌فای مشترک — سرور فعال است', style: _tt(t));
-        sub = Text(
-          ctrl.hotspotMode ? 'هات‌اسپات' : '${ctrl.advertiseIp} : ${ctrl.serverPort}',
-          style: _mono(t),
-        );
+        sub = Text('گیرنده‌ها با کد وصل می‌شوند — آدرس نمایش داده نمی‌شود', style: _st(t));
         break;
       case HostPhase.waitingLocation:
         icon = _Dot(color: Colors.orange, pulse: true);
@@ -274,8 +271,6 @@ class _HostScreenState extends State<HostScreen> {
         sub = Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('${ctrl.advertiseIp} : ${ctrl.serverPort}', style: _mono(t)),
-            const SizedBox(height: 6),
             Text(
               'هات‌اسپات دائمی نیست: اگر ۵ دقیقه هیچ گیرنده‌ای وصل نشود، جلسه خودکار بسته می‌شود. پس از پایان جلسه، هات‌اسپات را خاموش کنید.',
               style: _st(t),
@@ -350,7 +345,6 @@ class _HostScreenState extends State<HostScreen> {
 
   TextStyle _tt(T t) => TextStyle(fontFamily: 'Vazirmatn', fontSize: 13.5, fontWeight: FontWeight.w800, color: t.text);
   TextStyle _st(T t) => TextStyle(fontFamily: 'Vazirmatn', fontSize: 11.5, height: 1.8, color: t.text2);
-  TextStyle _mono(T t) => TextStyle(fontFamily: 'Vazirmatn', fontSize: 12, fontWeight: FontWeight.w700, color: t.accent, letterSpacing: .3);
 
   Widget _qrCard(BuildContext context, SessionController ctrl) {
     final t = T.of(context);
@@ -383,14 +377,29 @@ class _HostScreenState extends State<HostScreen> {
                 ? (ctrl.apMechanism == 'wifidirect'
                     ? 'اتصال Wi‑Fi Direct (بدون هات‌اسپات سیستمی) — رمز داخل کد است و گیرنده بدون تایپ وصل می‌شود'
                     : 'رمز هات‌اسپات داخل همین کد است؛ گیرنده بدون تایپ وصل می‌شود — کد پس از هر جلسه عوض می‌شود')
-                : 'گیرنده‌ها با «پیوستن» این کد را اسکن می‌کنند؛ آدرس و رمز جلسه داخل کد است',
+                : 'گیرنده‌ها با «پیوستن» این کد را اسکن می‌کنند؛ رمز جلسه داخل کد است و نمایش داده نمی‌شود',
             textAlign: TextAlign.center,
             style: TextStyle(fontFamily: 'Vazirmatn', fontSize: 11.5, height: 1.8, color: t.text2),
           ),
           const SizedBox(height: 8),
+          if (ctrl.nfcReady) ...[
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(Icons.nfc_rounded, size: 14, color: t.accent),
+                const SizedBox(width: 6),
+                Text(
+                  'NFC فعال — گوشی گیرنده را به این گوشی نزدیک کنید',
+                  style: TextStyle(fontFamily: 'Vazirmatn', fontSize: 11, fontWeight: FontWeight.w700, color: t.accent),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+          ],
           Text(
-            '${ctrl.advertiseIp} : ${ctrl.serverPort}',
-            style: TextStyle(fontFamily: 'Vazirmatn', fontSize: 12, fontWeight: FontWeight.w700, color: t.accent),
+            'آدرس، پورت و رمز جلسه فقط داخل کد/برچسب رمزنگاری‌شده جابه‌جا می‌شود — روی صفحه نمایش داده نمی‌شود',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontFamily: 'Vazirmatn', fontSize: 10.5, height: 1.7, color: t.text2.withValues(alpha: .8)),
           ),
         ],
       ),
@@ -399,12 +408,39 @@ class _HostScreenState extends State<HostScreen> {
 
   Widget _hotspotInputs(BuildContext context, SessionController ctrl) {
     final t = T.of(context);
+    // auto mechanism (in-app hotspot / Wi-Fi Direct): credentials are set by
+    // the system and already inside the QR — never show them to the user
+    if (ctrl.hotspotAuto && ctrl.hotspotSsidInput.trim().isNotEmpty) {
+      return SoftCard(
+        child: Row(
+          children: [
+            Icon(Icons.lock_outline_rounded, size: 16, color: t.accent),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'نام و رمز اتصال خودکار تنظیم شد',
+                    style: TextStyle(fontFamily: 'Vazirmatn', fontSize: 12.5, fontWeight: FontWeight.w800, color: t.text),
+                  ),
+                  Text(
+                    'داخل کد QR است و نمایش داده نمی‌شود — پس از پایان جلسه باطل می‌شود',
+                    style: TextStyle(fontFamily: 'Vazirmatn', fontSize: 11, height: 1.8, color: t.text2),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
     return SoftCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'مشخصات هات‌اسپات برای گیرنده‌ها (اختیاری)',
+            'مشخصات هات‌اسپات سیستمی (حالت دستی)',
             style: TextStyle(fontFamily: 'Vazirmatn', fontSize: 12.5, fontWeight: FontWeight.w800, color: t.text),
           ),
           const SizedBox(height: 4),
@@ -424,7 +460,7 @@ class _HostScreenState extends State<HostScreen> {
             controller: _passCtl,
             onChanged: (v) => ctrl.setHotspotInfo(_ssidCtl.text, v),
             decoration: const InputDecoration(hintText: 'رمز هات‌اسپات'),
-            obscureText: false,
+            obscureText: true,
             style: TextStyle(fontFamily: 'Vazirmatn', fontSize: 13, color: t.text),
           ),
         ],
@@ -461,7 +497,7 @@ class _HostScreenState extends State<HostScreen> {
               return DeviceTile(
                 index: e.key,
                 name: p.name,
-                subtitle: '${p.ip} · آمادهٔ دریافت',
+                subtitle: 'آمادهٔ دریافت',
                 trailing: TextButton(
                   onPressed: () => ctrl.sendSharedToPeer(p),
                   child: const Text('ارسال'),

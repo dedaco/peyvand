@@ -100,6 +100,10 @@ class SessionController extends ChangeNotifier {
   /// the user switched on). Shown in the QR card so the user knows the mode.
   String apMechanism = '';
 
+  /// NFC Beam push is active for the current host session (device supports
+  /// it, adapter on, OS below 14). Drives the NFC hint in the QR card.
+  bool nfcReady = false;
+
   // ── throttled notifications ──
   bool _dirty = false;
   Timer? _notifyTimer;
@@ -137,6 +141,7 @@ class SessionController extends ChangeNotifier {
   Future<void> bootstrap() async {
     if (_booted) return;
     _booted = true;
+    _native.setMethodCallHandler(_onNativeCall);
     await _loadSettings();
     if (Platform.isAndroid) _initShareIntent();
     try {
@@ -887,6 +892,7 @@ class SessionController extends ChangeNotifier {
       } else {
         snack('سرور آماده است — کد را به گیرنده‌ها نشان دهید', level: MsgLevel.success);
       }
+      await _enableNfcShare();
       notifyNow();
     } catch (e) {
       hostPhase = HostPhase.noNetwork;
@@ -955,6 +961,7 @@ class SessionController extends ChangeNotifier {
     final wasHot = hotspotMode;
     await server?.close();
     await _stopAutoHotspot();
+    await _disableNfcShare();
     server = null;
     peers.clear();
     tasks.clear();
@@ -969,6 +976,52 @@ class SessionController extends ChangeNotifier {
       snack('سرور بسته شد');
     }
     notifyNow();
+  }
+
+  // ── NFC tap-to-share ──
+  /// Pushes the natively AES-GCM-encrypted session payload over NFC Beam so
+  /// the receiver pairs by tapping phones. Silently off when the device or
+  /// OS doesn't support it (Android 14+ removed Beam → QR stays).
+  Future<void> _enableNfcShare() async {
+    if (!Platform.isAndroid) return;
+    try {
+      final ok = await _native.invokeMethod<bool>('nfcSetPayload', {'payload': qrData});
+      nfcReady = ok ?? false;
+    } catch (_) {
+      nfcReady = false;
+    }
+    notifyNow();
+  }
+
+  Future<void> _disableNfcShare() async {
+    nfcReady = false;
+    if (!Platform.isAndroid) return;
+    try {
+      await _native.invokeMethod('nfcClearPayload');
+    } catch (_) {}
+  }
+
+  /// Native → Dart callbacks: an NFC beam arrived → treat it exactly like a
+  /// scanned QR code (same payload, same flow, same validation).
+  Future<dynamic> _onNativeCall(MethodCall call) async {
+    try {
+      if (call.method == 'nfcPayload') {
+        final args = call.arguments;
+        final p = args is Map ? (args['payload']?.toString() ?? '') : '';
+        if (p.isNotEmpty) await onQrScanned(p);
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// Forces this process's sockets through the Wi-Fi network (never mobile
+  /// data) — vital when the host's AP has no internet and the phone has a
+  /// SIM: Android would otherwise prefer cellular for all traffic.
+  Future<void> _unbindWifi() async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _native.invokeMethod('unbindWifiNetwork');
+    } catch (_) {}
   }
 
   // ─────────────────────────── joining ───────────────────────────
@@ -999,6 +1052,7 @@ class SessionController extends ChangeNotifier {
 
   void resetJoin() {
     _resetJoinData();
+    _unbindWifi();
     joinError = null;
     joinPhase = JoinPhase.idle;
     notifyNow();
@@ -1115,6 +1169,12 @@ class SessionController extends ChangeNotifier {
       ..onReceived = _recordReceived
       ..onClosed = _handleClientClosed;
     client = c;
+    // route this process through the Wi-Fi network — never mobile data
+    if (Platform.isAndroid) {
+      try {
+        await _native.invokeMethod('bindToWifiNetwork');
+      } catch (_) {}
+    }
     await c.connect(p.ip, p.port, p.token);
     joinPhase = JoinPhase.connected;
     snack('به ${c.serverName} وصل شدید', level: MsgLevel.success);
@@ -1144,6 +1204,7 @@ class SessionController extends ChangeNotifier {
     if (joinPhase != JoinPhase.connected) return;
     _recordHistoryForClient();
     client = null;
+    _unbindWifi();
     joinPhase = JoinPhase.failed;
     joinError = reason;
     snack(reason, level: MsgLevel.warn);

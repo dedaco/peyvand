@@ -347,9 +347,24 @@ class _JoinScreenState extends State<JoinScreen> {
           ),
         const SizedBox(height: 14),
         Text(
-          'اطلاعات اتصال (آدرس، شبکه و رمز جلسه) خودکار از داخل کد خوانده می‌شود — نیازی به تایپ نیست.',
+          'اطلاعات اتصال خودکار از داخل کد خوانده می‌شود — آدرس، شبکه و رمز جلسه نمایش داده نمی‌شوند و نیازی به تایپ نیست.',
           textAlign: TextAlign.center,
           style: TextStyle(fontFamily: 'Vazirmatn', fontSize: 11.5, height: 1.8, color: t.text2),
+        ),
+        const SizedBox(height: 6),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.nfc_rounded, size: 14, color: t.text2),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                'اگر گوشی میزبان NFC دارد، کافی است گوشی‌ها را پشت‌به‌پشت به هم نزدیک کنید — بدون اسکن',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontFamily: 'Vazirmatn', fontSize: 11, height: 1.7, color: t.text2),
+              ),
+            ),
+          ],
         ),
         const SizedBox(height: 10),
         Center(
@@ -396,7 +411,6 @@ class _JoinScreenState extends State<JoinScreen> {
   }
 
   Widget _connecting(SessionController ctrl, T t) {
-    final p = ctrl.pendingPayload;
     return Center(
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -407,10 +421,6 @@ class _JoinScreenState extends State<JoinScreen> {
             'در حال اتصال به میزبان…',
             style: TextStyle(fontFamily: 'Vazirmatn', fontSize: 13.5, fontWeight: FontWeight.w700, color: t.text),
           ),
-          if (p != null) ...[
-            const SizedBox(height: 4),
-            Text('${p.ip} : ${p.port}', style: TextStyle(fontFamily: 'Vazirmatn', fontSize: 12, color: t.text2)),
-          ],
         ],
       ),
     );

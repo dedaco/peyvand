@@ -103,7 +103,7 @@ class SettingsScreen extends StatelessWidget {
               const SizedBox(height: 18),
               Center(
                 child: Text(
-                  'پیوند · نسخهٔ ۰.۵.۰',
+                  'پیوند · نسخهٔ ۰.۶.۰',
                   style: TextStyle(fontFamily: 'Vazirmatn', fontSize: 11, color: t.text2.withValues(alpha: .8)),
                 ),
               ),
