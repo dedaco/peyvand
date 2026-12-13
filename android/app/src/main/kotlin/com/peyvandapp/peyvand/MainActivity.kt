@@ -1,5 +1,6 @@
 package com.peyvandapp.peyvand
 
+import android.app.Activity
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -489,7 +490,6 @@ class MainActivity : FlutterActivity() {
         return applyNdefPush(text)
     }
 
-    @Suppress("DEPRECATION")
     private fun applyNdefPush(text: String): Boolean {
         return try {
             val ad = nfcAdapter() ?: return false
@@ -498,19 +498,31 @@ class MainActivity : FlutterActivity() {
             val data = (enc ?: text).toByteArray(Charsets.UTF_8)
             val record = NdefRecord(NdefRecord.TNF_MIME_MEDIA, nfcMime.toByteArray(Charsets.UTF_8), ByteArray(0), data)
             val msg = NdefMessage(arrayOf(record, NdefRecord.createApplicationRecord(packageName)))
-            ad.setNdefPushMessage(msg, this)
+            // setNdefPushMessage was removed from the SDK in API 35 (Beam
+            // retired) — invoke it reflectively on OS builds that still
+            // carry it (Android 13-)
+            val m = NfcAdapter::class.java.getMethod(
+                "setNdefPushMessage",
+                NdefMessage::class.java,
+                Activity::class.java,
+            )
+            m.invoke(ad, msg, this)
             true
         } catch (_: Exception) {
             false
         }
     }
 
-    @Suppress("DEPRECATION")
     private fun nfcClearPayload(): Boolean {
         nfcPushText = null
         return try {
             val ad = nfcAdapter() ?: return true
-            ad.setNdefPushMessage(null, this)
+            val m = NfcAdapter::class.java.getMethod(
+                "setNdefPushMessage",
+                NdefMessage::class.java,
+                Activity::class.java,
+            )
+            m.invoke(ad, null, this)
             true
         } catch (_: Exception) {
             false
