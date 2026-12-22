@@ -20,7 +20,6 @@ import android.net.wifi.p2p.WifiP2pDeviceList
 import android.net.wifi.p2p.WifiP2pGroup
 import android.net.wifi.p2p.WifiP2pInfo
 import android.net.wifi.p2p.WifiP2pManager
-import android.net.wifi.p2p.WpsInfo
 import android.nfc.NdefMessage
 import android.nfc.NdefRecord
 import android.nfc.NfcAdapter
@@ -509,24 +508,22 @@ class MainActivity : FlutterActivity() {
         return avail.firstOrNull()
     }
 
-    /** Joins the group owner: API 29+ associates with the known group
-     *  credentials (no pairing dialogs); older builds use WPS PBC. */
+    /** Joins the group owner with the known group credentials (API 29+,
+     *  no pairing dialogs). WPS-PBC fallback for older builds is gone —
+     *  WpsInfo was removed from the SDK in API 34 — so sub-10 devices get
+     *  the "unsupported" error and Dart falls back to suggestion join. */
     private fun tryJoinPeer(m: WifiP2pManager, ch: WifiP2pManager.Channel, device: WifiP2pDevice) {
         if (p2pJoinAnswered || device.deviceAddress.isNullOrEmpty()) return
         try {
-            val cfg: WifiP2pConfig = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && p2pJoinPass.isNotEmpty()) {
-                WifiP2pConfig.Builder()
-                    .setDeviceAddress(MacAddress.fromString(device.deviceAddress))
-                    .setNetworkName(p2pJoinSsid)
-                    .setPassphrase(p2pJoinPass)
-                    .build()
-            } else {
-                @Suppress("DEPRECATION")
-                WifiP2pConfig().apply {
-                    deviceAddress = device.deviceAddress
-                    wps.setup = WpsInfo.PBC
-                }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || p2pJoinPass.isEmpty()) {
+                answerP2pJoin(null, "p2p_unsupported: credential join needs Android 10+")
+                return
             }
+            val cfg = WifiP2pConfig.Builder()
+                .setDeviceAddress(MacAddress.fromString(device.deviceAddress))
+                .setNetworkName(p2pJoinSsid)
+                .setPassphrase(p2pJoinPass)
+                .build()
             m.connect(ch, cfg, object : WifiP2pManager.ActionListener {
                 override fun onSuccess() { /* CONNECTION_CHANGED follows */ }
                 override fun onFailure(reason: Int) {
@@ -551,8 +548,8 @@ class MainActivity : FlutterActivity() {
     /** Client-side automatic join of the host's Wi-Fi Direct group. The
      *  answer carries the GO address the server listens on. */
     private fun connectP2pDirect(ssid: String, pass: String, result: MethodChannel.Result) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O_MR1) {
-            result.error("unsupported", "wifi-direct join needs Android 8.1+", null)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            result.error("unsupported", "wifi-direct credential join needs Android 10+", null)
             return
         }
         if (p2pJoinPending != null) {
