@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.location.LocationManager
+import android.net.MacAddress
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -19,7 +20,7 @@ import android.net.wifi.p2p.WifiP2pDeviceList
 import android.net.wifi.p2p.WifiP2pGroup
 import android.net.wifi.p2p.WifiP2pInfo
 import android.net.wifi.p2p.WifiP2pManager
-import android.net.wifi.p2p.nsd.WpsInfo
+import android.net.wifi.p2p.WpsInfo
 import android.nfc.NdefMessage
 import android.nfc.NdefRecord
 import android.nfc.NfcAdapter
@@ -512,20 +513,20 @@ class MainActivity : FlutterActivity() {
      *  credentials (no pairing dialogs); older builds use WPS PBC. */
     private fun tryJoinPeer(m: WifiP2pManager, ch: WifiP2pManager.Channel, device: WifiP2pDevice) {
         if (p2pJoinAnswered || device.deviceAddress.isNullOrEmpty()) return
-        val cfg = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && p2pJoinPass.isNotEmpty()) {
-            WifiP2pConfig.Builder()
-                .setDeviceAddress(device.deviceAddress)
-                .setNetworkName(p2pJoinSsid)
-                .setPassphrase(p2pJoinPass)
-                .build()
-        } else {
-            @Suppress("DEPRECATION")
-            WifiP2pConfig().apply {
-                deviceAddress = device.deviceAddress
-                wps.setup = WpsInfo.PBC
-            }
-        }
         try {
+            val cfg: WifiP2pConfig = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && p2pJoinPass.isNotEmpty()) {
+                WifiP2pConfig.Builder()
+                    .setDeviceAddress(MacAddress.fromString(device.deviceAddress))
+                    .setNetworkName(p2pJoinSsid)
+                    .setPassphrase(p2pJoinPass)
+                    .build()
+            } else {
+                @Suppress("DEPRECATION")
+                WifiP2pConfig().apply {
+                    deviceAddress = device.deviceAddress
+                    wps.setup = WpsInfo.PBC
+                }
+            }
             m.connect(ch, cfg, object : WifiP2pManager.ActionListener {
                 override fun onSuccess() { /* CONNECTION_CHANGED follows */ }
                 override fun onFailure(reason: Int) {
@@ -616,7 +617,12 @@ class MainActivity : FlutterActivity() {
         try {
             val m = p2pManager ?: return
             val ch = p2pChannel ?: return
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) m.cancelConnect(ch)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                m.cancelConnect(ch, object : WifiP2pManager.ActionListener {
+                    override fun onSuccess() {}
+                    override fun onFailure(reason: Int) {}
+                })
+            }
         } catch (_: Exception) {}
     }
 
