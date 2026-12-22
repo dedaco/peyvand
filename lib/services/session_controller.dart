@@ -12,6 +12,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../core/app_log.dart';
 import '../core/constants.dart';
 import '../core/models.dart';
 import '../core/net_utils.dart';
@@ -143,7 +144,10 @@ class SessionController extends ChangeNotifier {
     _booted = true;
     _native.setMethodCallHandler(_onNativeCall);
     await _loadSettings();
-    if (Platform.isAndroid) _initShareIntent();
+    if (Platform.isAndroid) {
+      AppLog.i('BOOT', 'android start — sdk=${await sdkInt} os=${Platform.operatingSystemVersion}');
+      _initShareIntent();
+    }
     try {
       Connectivity().onConnectivityChanged.listen((List<ConnectivityResult> _) => _mark());
     } catch (_) {}
@@ -545,6 +549,7 @@ class SessionController extends ChangeNotifier {
       await sp.setString('pv-received', jsonEncode(received.map((x) => x.toJson()).toList()));
     } catch (_) {}
     final where = storageOnPublicDir ? ' (Download/Peyvand)' : '';
+    AppLog.i('XFER', 'received "${f.name}" (${f.size} bytes)');
     snack('${f.name} دریافت شد$where', level: MsgLevel.success);
     notifyNow();
   }
@@ -572,6 +577,7 @@ class SessionController extends ChangeNotifier {
   /// flows re-request contextually if something is still denied.
   Future<void> ensureRolePermissions({required bool host}) async {
     if (!Platform.isAndroid) return;
+    AppLog.i('PERM', 'role=${host ? 'host' : 'join'} gate start');
     final missing = <String>[];
     // nearby-devices (13+) or location (≤12L): building the AP + Wi-Fi scans
     bool network = true;
@@ -585,6 +591,7 @@ class SessionController extends ChangeNotifier {
         network = st.isGranted;
       }
     } catch (_) {}
+    AppLog.i('PERM', 'network=${network ? 'granted' : 'denied'}');
     if (!network) missing.add('دستگاه‌های نزدیک');
     try {
       final st = await Permission.notification.request();
@@ -596,6 +603,7 @@ class SessionController extends ChangeNotifier {
         if (!st.isGranted) missing.add('دوربین');
       } catch (_) {}
     }
+    AppLog.i('PERM', 'missing=${missing.isEmpty ? 'none' : missing.join('+')}');
     if (missing.isNotEmpty) {
       snack(
         'این دسترسی‌ها داده نشد: ${missing.join('، ')} — بخش‌های مرتبط کار نمی‌کنند؛ از «تنظیمات» می‌توانید دوباره درخواست کنید',
@@ -618,17 +626,20 @@ class SessionController extends ChangeNotifier {
     await Future<void>.delayed(const Duration(milliseconds: 700));
     final ip = await NetUtils.pickLanIPv4();
     if (ip != null) {
+      AppLog.i('HOST', 'common Wi-Fi/LAN found ip=$ip — server on the LAN');
       hotspotMode = false;
       await _bindHost(ip);
       return;
     }
     if (!Platform.isAndroid) {
+      AppLog.e('HOST', 'no network interface at all');
       hostPhase = HostPhase.noNetwork;
       snack('هیچ شبکه‌ای پیدا نشد — کامپیوتر را به وای‌فای یا کابل شبکه وصل کنید', level: MsgLevel.error);
       notifyNow();
       return;
     }
     // Android without Wi-Fi → hotspot permission gate (UI shows the dialog)
+    AppLog.i('HOST', 'no LAN — starting AP chain (hotspot → wifidirect → manual)');
     hostPhase = HostPhase.waitingHotspot;
     notifyNow();
   }
@@ -639,6 +650,7 @@ class SessionController extends ChangeNotifier {
     // The AP reservation fails silently on most devices when the system
     // location service is off — guide the user there first.
     if (Platform.isAndroid && !(await locationServiceOn())) {
+      AppLog.w('HOST', 'location service off (needed by the AP reservation) — guiding user');
       hostPhase = HostPhase.waitingLocation;
       notifyNow();
       openLocationSettings();
@@ -655,6 +667,7 @@ class SessionController extends ChangeNotifier {
     // toggle it itself; from Android 10 the system forbids it, so the user
     // switches it on via the panel and we continue automatically.
     if (Platform.isAndroid && !(await wifiEnabled())) {
+      AppLog.i('HOST', 'Wi-Fi radio off — guiding/toggling');
       final toggled = await tryEnableWifi();
       if (!toggled) {
         hostPhase = HostPhase.waitingWifi;
@@ -675,6 +688,7 @@ class SessionController extends ChangeNotifier {
       hotspotMode = true;
       hotspotLastError = '';
       apMechanism = 'hotspot';
+      AppLog.i('HOST', 'mechanism=hotspot (LocalOnlyHotspot reserved)');
       _startIfacePoll();
       return;
     }
@@ -685,12 +699,14 @@ class SessionController extends ChangeNotifier {
       hotspotMode = true;
       hotspotLastError = '';
       apMechanism = 'wifidirect';
+      AppLog.i('HOST', 'mechanism=wifidirect (P2P group owner)');
       _startIfacePoll();
       return;
     }
     // fallback: the system refused both in-app mechanisms → send the user
     // straight to the hotspot page; the poll continues and binds the server
     // as soon as an AP interface appears
+    AppLog.e('HOST', 'both automatic AP mechanisms refused — manual fallback (${hotspotLastError.isEmpty ? 'no error detail' : hotspotLastError})');
     hotspotLastError = hotspotLastError.isEmpty ? 'سیستم اجازهٔ ساخت هات‌اسپات درون‌برنامه‌ای را نداد' : hotspotLastError;
     snack(
       'هات‌اسپات خودکار و Wi-Fi Direct ممکن نشد — در صفحه‌ای که باز شد هات‌اسپات را روشن کنید؛ نام و رمز آن را در کادر «مشخصات هات‌اسپات» بنویسید تا در کد QR بیاید',
@@ -756,21 +772,30 @@ class SessionController extends ChangeNotifier {
     if (!Platform.isAndroid) return false;
     try {
       final sdk = await sdkInt;
-      if (sdk < 26) return false;
-      if (!(await _ensureApPermission())) return false;
+      if (sdk < 26) {
+        AppLog.w('HOST', 'hotspot skip: sdk=$sdk < 26');
+        return false;
+      }
+      if (!(await _ensureApPermission())) {
+        AppLog.w('HOST', 'hotspot skip: nearby/location permission not granted');
+        return false;
+      }
       final res = await _native.invokeMethod<Map<Object?, Object?>>('startLocalOnlyHotspot');
       final ssid = res?['ssid']?.toString() ?? '';
       final pass = res?['pass']?.toString() ?? '';
       if (ssid.isEmpty) {
         hotspotLastError = 'سیستم نام هات‌اسپات را برنگرداند';
+        AppLog.e('HOST', 'hotspot reservation returned empty ssid');
         return false;
       }
       hotspotSsidInput = ssid;
       hotspotPassInput = pass;
       hotspotAuto = true;
+      AppLog.i('HOST', 'hotspot reserved ssid=${AppLog.maskSsid(ssid)} passLen=${pass.length}');
       return true;
     } catch (e) {
       hotspotLastError = e.toString();
+      AppLog.e('HOST', 'hotspot FAILED: $e');
       return false;
     }
   }
@@ -783,14 +808,21 @@ class SessionController extends ChangeNotifier {
     if (!Platform.isAndroid) return false;
     try {
       final sdk = await sdkInt;
-      if (sdk < 27) return false;
-      if (!(await _ensureApPermission())) return false;
+      if (sdk < 27) {
+        AppLog.w('HOST', 'wifidirect skip: sdk=$sdk < 27');
+        return false;
+      }
+      if (!(await _ensureApPermission())) {
+        AppLog.w('HOST', 'wifidirect skip: nearby/location permission not granted');
+        return false;
+      }
       final res = await _native
           .invokeMethod<Map<Object?, Object?>>('startWifiDirectGroup')
           .timeout(const Duration(seconds: 32));
       final ssid = res?['ssid']?.toString() ?? '';
       final pass = res?['pass']?.toString() ?? '';
       if (ssid.isEmpty || pass.isEmpty) {
+        AppLog.e('HOST', 'wifidirect group formed but credentials missing (ssidLen=${ssid.length} passLen=${pass.length})');
         try {
           await _native.invokeMethod('stopWifiDirectGroup');
         } catch (_) {}
@@ -799,8 +831,10 @@ class SessionController extends ChangeNotifier {
       hotspotSsidInput = ssid;
       hotspotPassInput = pass;
       hotspotAuto = true;
+      AppLog.i('HOST', 'wifidirect group up ssid=${AppLog.maskSsid(ssid)} passLen=${pass.length}');
       return true;
-    } catch (_) {
+    } catch (e) {
+      AppLog.e('HOST', 'wifidirect FAILED: $e');
       try {
         await _native.invokeMethod('stopWifiDirectGroup');
       } catch (_) {}
@@ -883,6 +917,7 @@ class SessionController extends ChangeNotifier {
       await server!.start();
       serverPort = server!.port;
       advertiseIp = ip;
+      AppLog.i('HOST', 'server bound on $ip:$serverPort (mechanism=${hotspotMode ? (apMechanism.isEmpty ? 'hotspot' : apMechanism) : 'wifi-lan'})');
       hostPhase = hotspotMode ? HostPhase.hotspot : HostPhase.wifi;
       _resetIdle();
       _startIdleWatch();
@@ -987,18 +1022,24 @@ class SessionController extends ChangeNotifier {
     try {
       final ok = await _native.invokeMethod<bool>('nfcSetPayload', {'payload': qrData});
       nfcReady = ok ?? false;
+      AppLog.i('NFC', 'beam push ${nfcReady ? 'armed' : 'unavailable'} (payloadLen=${qrData.length})');
     } catch (_) {
       nfcReady = false;
+      AppLog.w('NFC', 'beam push setup threw');
     }
     notifyNow();
   }
 
   Future<void> _disableNfcShare() async {
-    nfcReady = false;
-    if (!Platform.isAndroid) return;
+    if (!Platform.isAndroid) {
+      nfcReady = false;
+      return;
+    }
     try {
       await _native.invokeMethod('nfcClearPayload');
+      AppLog.i('NFC', 'beam push cleared');
     } catch (_) {}
+    nfcReady = false;
   }
 
   /// Native → Dart callbacks: an NFC beam arrived → treat it exactly like a
@@ -1008,7 +1049,10 @@ class SessionController extends ChangeNotifier {
       if (call.method == 'nfcPayload') {
         final args = call.arguments;
         final p = args is Map ? (args['payload']?.toString() ?? '') : '';
-        if (p.isNotEmpty) await onQrScanned(p);
+        if (p.isNotEmpty) {
+          AppLog.i('NFC', 'beam received (len=${p.length}) — joining');
+          await onQrScanned(p);
+        }
       }
     } catch (_) {}
     return null;
@@ -1053,8 +1097,33 @@ class SessionController extends ChangeNotifier {
   void resetJoin() {
     _resetJoinData();
     _unbindWifi();
+    _stopP2pJoin();
+    AppLog.i('JOIN', 'reset');
     joinError = null;
     joinPhase = JoinPhase.idle;
+    notifyNow();
+  }
+
+  /// Cancels a pending Wi-Fi Direct join attempt on the native side.
+  Future<void> _stopP2pJoin() async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _native.invokeMethod('stopP2pJoin');
+    } catch (_) {}
+  }
+
+  /// Writes the diagnostic log into the public Download/Peyvand folder so
+  /// the user can attach it to a bug report.
+  Future<void> exportLogToDownloads() async {
+    try {
+      final dir = await _receivedDir();
+      final f = File('$dir${Platform.pathSeparator}peyvand-log-${DateTime.now().millisecondsSinceEpoch}.txt');
+      await f.writeAsString(AppLog.dump(version: AppConst.appVersion));
+      AppLog.i('LOG', 'exported to ${f.path}');
+      snack('گزارش ذخیره شد: ${f.path}', level: MsgLevel.success);
+    } catch (e) {
+      snack('ذخیره‌ی گزارش ممکن نشد: $e', level: MsgLevel.error);
+    }
     notifyNow();
   }
 
@@ -1069,10 +1138,20 @@ class SessionController extends ChangeNotifier {
   Future<void> onQrScanned(String raw) async {
     final payload = QrPayload.tryParse(raw);
     if (payload == null) {
+      AppLog.w('QR', 'foreign QR code rejected (len=${raw.length})');
       snack('این کد مالِ «پیوند» نیست — کد نمایش‌داده‌شده روی گوشی میزبان را اسکن کنید', level: MsgLevel.error);
       return;
     }
     pendingPayload = payload;
+    AppLog.i('QR', 'payload ok: ssid=${AppLog.maskSsid(payload.ssid)} ip=${payload.ip} port=${payload.port} tokenLen=${payload.token.length}');
+    // Wi-Fi Direct sessions (DIRECT-…): the P2P group SSID cannot be joined
+    // with network suggestions — the framework ignores/rejects them — so the
+    // only automatic path is the P2P API (discover → connect with the group
+    // credentials → GO address).
+    if (payload.ssid.startsWith('DIRECT-') && Platform.isAndroid) {
+      await _joinWifiDirect(payload);
+      return;
+    }
     // A hotspot session's QR carries the network credentials: make sure
     // Wi-Fi is on (guided via the system panel) and join the host's access
     // point automatically before connecting to it.
@@ -1081,6 +1160,7 @@ class SessionController extends ChangeNotifier {
       joinError = null;
       notifyNow();
       if (!(await wifiEnabled())) {
+        AppLog.i('JOIN', 'Wi-Fi radio off — guiding/toggling');
         // Android 8..9: toggle Wi-Fi ourselves; Android 10+: guide the user
         final toggled = await tryEnableWifi();
         if (!toggled) {
@@ -1102,6 +1182,7 @@ class SessionController extends ChangeNotifier {
       joinApLevel = 0;
       notifyNow();
       await joinWifiNetwork(payload.ssid, payload.pass ?? '');
+      AppLog.i('JOIN', 'suggestion join requested for ssid=${AppLog.maskSsid(payload.ssid)}');
       final deadline = DateTime.now().add(AppConst.joinNetworkWait);
       Object? lastError;
       while (DateTime.now().isBefore(deadline)) {
@@ -1119,6 +1200,7 @@ class SessionController extends ChangeNotifier {
             return; // connected — phases handled inside
           } catch (e) {
             lastError = e;
+            AppLog.w('JOIN', 'client open failed on $ip: $e — still waiting for network');
             // the network may still be switching (DHCP/roaming); keep polling
             joinPhase = JoinPhase.waitingNetwork;
             notifyNow();
@@ -1126,6 +1208,7 @@ class SessionController extends ChangeNotifier {
         }
         await Future<void>.delayed(AppConst.ifacePoll);
       }
+      AppLog.e('JOIN', 'suggestion join timed out (${lastError == null ? 'no IP ever appeared' : lastError.toString()})');
       joinPhase = JoinPhase.failed;
       joinError = lastError == null
           ? 'اتصال به شبکهٔ «${payload.ssid}» انجام نشد — وای‌فای را دستی به این شبکه وصل کنید و کد را دوباره اسکن کنید'
@@ -1134,6 +1217,108 @@ class SessionController extends ChangeNotifier {
       return;
     }
     await _connectPayload(payload);
+  }
+
+  /// Automatic join of a Wi-Fi Direct session: the P2P API associates with
+  /// the group credentials (no typing, no dialogs on AOSP) and hands us the
+  /// group-owner address the host's server listens on.
+  Future<void> _joinWifiDirect(QrPayload payload) async {
+    final sdk = await sdkInt;
+    joinPhase = JoinPhase.waitingNetwork;
+    joinError = null;
+    joinApFound = false;
+    joinApLevel = 0;
+    notifyNow();
+    // P2P discovery returns an empty peer list on Android 9..12L when the
+    // system location service is off, even with all permissions granted.
+    if (sdk <= 32 && !(await locationServiceOn())) {
+      AppLog.w('JOIN', 'location service off (sdk=$sdk) — p2p discovery would find no peers; guiding user');
+      snack('برای اتصال Wi-Fi Direct، «سرویس موقعیت مکانی» سیستم باید روشن باشد — روشنش کنید؛ برنامه خودکار ادامه می‌دهد', level: MsgLevel.warn);
+      openLocationSettings();
+      final on = await waitForLocationService();
+      if (!on) {
+        joinPhase = JoinPhase.failed;
+        joinError = 'سرویس موقعیت مکانی خاموش است — روشنش کنید و کد را دوباره اسکن کنید';
+        notifyNow();
+        return;
+      }
+    }
+    if (!(await wifiEnabled())) {
+      AppLog.i('JOIN', 'Wi-Fi radio off — guiding/toggling');
+      final toggled = await tryEnableWifi();
+      if (!toggled) {
+        joinPhase = JoinPhase.wifiOff;
+        notifyNow();
+        await openWifiPanel();
+        final on = await waitForWifi();
+        if (joinPhase != JoinPhase.wifiOff) return;
+        if (!on) {
+          joinPhase = JoinPhase.failed;
+          joinError = 'وای‌فای روشن نشد — آن را روشن کنید و کد را دوباره اسکن کنید';
+          notifyNow();
+          return;
+        }
+      }
+    }
+    Map<Object?, Object?>? res;
+    try {
+      AppLog.i('JOIN', 'p2p join attempt: ssid=${AppLog.maskSsid(payload.ssid)} sdk=$sdk');
+      res = await _native
+          .invokeMethod<Map<Object?, Object?>>('connectP2pDirect', {'ssid': payload.ssid, 'pass': payload.pass ?? ''})
+          .timeout(const Duration(seconds: 40));
+    } catch (e) {
+      AppLog.e('JOIN', 'p2p join failed: $e');
+    }
+    final goIp = res?['ip']?.toString() ?? '';
+    if (goIp.isNotEmpty && (joinPhase == JoinPhase.waitingNetwork || joinPhase == JoinPhase.connecting)) {
+      AppLog.i('JOIN', 'p2p group joined — go=$goIp');
+      joinPhase = JoinPhase.connecting;
+      notifyNow();
+      try {
+        await _openClient(QrPayload(ssid: payload.ssid, ip: goIp, port: payload.port, token: payload.token, isPc: payload.isPc));
+      } catch (e) {
+        AppLog.e('JOIN', 'client open on GO failed: $e');
+        joinPhase = JoinPhase.failed;
+        joinError = '${_friendlyConnectError(e)} — دو گوشی را نزدیک‌تر کنید و کد را دوباره اسکن کنید';
+        snack(joinError!, level: MsgLevel.error);
+        notifyNow();
+      }
+      return;
+    }
+    // last resort: some OEM skins expose the P2P GO as a normal AP — try the
+    // suggestion path with the group credentials before giving up
+    if (payload.pass != null && payload.pass!.isNotEmpty) {
+      AppLog.i('JOIN', 'p2p join failed — falling back to suggestion join');
+      joinPhase = JoinPhase.waitingNetwork;
+      notifyNow();
+      await joinWifiNetwork(payload.ssid, payload.pass ?? '');
+      final deadline = DateTime.now().add(AppConst.joinNetworkWait);
+      while (DateTime.now().isBefore(deadline)) {
+        if (joinPhase != JoinPhase.waitingNetwork && joinPhase != JoinPhase.connecting) {
+          return; // user cancelled
+        }
+        final ip = await NetUtils.pickLanIPv4();
+        if (ip != null) {
+          joinPhase = JoinPhase.connecting;
+          notifyNow();
+          try {
+            await _openClient(payload);
+            return;
+          } catch (e) {
+            AppLog.w('JOIN', 'fallback client open failed on $ip: $e');
+            joinPhase = JoinPhase.waitingNetwork;
+            notifyNow();
+          }
+        }
+        await Future<void>.delayed(AppConst.ifacePoll);
+      }
+    }
+    if (joinPhase == JoinPhase.waitingNetwork || joinPhase == JoinPhase.checking) {
+      AppLog.e('JOIN', 'wifi-direct join gave up');
+      joinPhase = JoinPhase.failed;
+      joinError = 'اتصال به گروه Wi‑Fi Direct انجام نشد — دو گوشی را نزدیک‌تر کنید، «سرویس موقعیت مکانی» را روشن کنید و کد را دوباره اسکن کنید';
+      notifyNow();
+    }
   }
 
   Future<void> connectToDiscovery(DiscoveryHit hit) async {
@@ -1169,13 +1354,16 @@ class SessionController extends ChangeNotifier {
       ..onReceived = _recordReceived
       ..onClosed = _handleClientClosed;
     client = c;
+    AppLog.i('JOIN', 'connecting to ${p.ip}:${p.port} (ssid=${AppLog.maskSsid(p.ssid)})');
     // route this process through the Wi-Fi network — never mobile data
     if (Platform.isAndroid) {
       try {
-        await _native.invokeMethod('bindToWifiNetwork');
+        final bound = await _native.invokeMethod<bool>('bindToWifiNetwork') ?? false;
+        AppLog.i('NET', 'bindProcessToNetwork → $bound');
       } catch (_) {}
     }
     await c.connect(p.ip, p.port, p.token);
+    AppLog.i('JOIN', 'connected to server "${c.serverName}"');
     joinPhase = JoinPhase.connected;
     snack('به ${c.serverName} وصل شدید', level: MsgLevel.success);
     c.requestSharedList();
@@ -1202,6 +1390,7 @@ class SessionController extends ChangeNotifier {
 
   void _handleClientClosed(String reason) {
     if (joinPhase != JoinPhase.connected) return;
+    AppLog.w('JOIN', 'session closed: $reason');
     _recordHistoryForClient();
     client = null;
     _unbindWifi();
@@ -1242,10 +1431,14 @@ class SessionController extends ChangeNotifier {
 
   void _upsertTask(TransferTask t) {
     final i = tasks.indexWhere((x) => x.tid == t.tid);
+    final prev = i >= 0 ? tasks[i] : null;
     if (i >= 0) {
       tasks[i] = t;
     } else {
       tasks.add(t);
+    }
+    if (prev == null || prev.status != t.status) {
+      AppLog.i('XFER', '${t.direction == TaskDir.outgoing ? 'send' : 'recv'} "${t.fileName}" → ${t.status.name} (${t.doneBytes}/${t.totalBytes})');
     }
     _mark();
   }

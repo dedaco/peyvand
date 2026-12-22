@@ -14,8 +14,12 @@ import android.net.wifi.WifiConfiguration
 import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSuggestion
 import android.net.wifi.p2p.WifiP2pConfig
+import android.net.wifi.p2p.WifiP2pDevice
+import android.net.wifi.p2p.WifiP2pDeviceList
 import android.net.wifi.p2p.WifiP2pGroup
+import android.net.wifi.p2p.WifiP2pInfo
 import android.net.wifi.p2p.WifiP2pManager
+import android.net.wifi.p2p.nsd.WpsInfo
 import android.nfc.NdefMessage
 import android.nfc.NdefRecord
 import android.nfc.NfcAdapter
@@ -49,6 +53,18 @@ class MainActivity : FlutterActivity() {
     private val p2pHandler = Handler(Looper.getMainLooper())
     private val p2pTimeout = Runnable {
         answerP2p("", "", "p2p_timeout: group did not form within 25s")
+    }
+
+    // client-side join of a Wi-Fi Direct group created by the host device —
+    // a P2P SSID cannot be joined with network suggestions, the P2P API is
+    // the only automatic path
+    private var p2pJoinPending: MethodChannel.Result? = null
+    private var p2pJoinSsid: String = ""
+    private var p2pJoinPass: String = ""
+    private var p2pJoinAnswered = false
+    private var p2pJoinDiscoverRetries = 0
+    private val p2pJoinTimeout = Runnable {
+        answerP2pJoin(null, "p2p_join_timeout: no group connection within 35s — enable location service and keep devices close")
     }
 
     // NFC tap-to-share: the session payload is AES-GCM encrypted before it
@@ -87,6 +103,15 @@ class MainActivity : FlutterActivity() {
                 "startWifiDirectGroup" -> startWifiDirect(result)
                 "stopWifiDirectGroup" -> {
                     stopWifiDirectInternal()
+                    result.success(true)
+                }
+                "connectP2pDirect" -> connectP2pDirect(
+                    call.argument<String>("ssid") ?: "",
+                    call.argument<String>("pass") ?: "",
+                    result,
+                )
+                "stopP2pJoin" -> {
+                    stopP2pJoinInternal()
                     result.success(true)
                 }
                 "nfcAvailable" -> result.success(nfcAvailable())
@@ -404,30 +429,195 @@ class MainActivity : FlutterActivity() {
         } catch (_: Exception) {}
     }
 
-    /** Connection broadcasts (also delivered once right after registering). */
+    /** P2P broadcasts for both roles: host (group formed) and client
+     *  (peer discovery / joined the GO group). */
     private fun registerP2pReceiver() {
         if (p2pReceiver != null) return
         val m = p2pManager ?: return
         val ch = p2pChannel ?: return
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
-                if (intent.action != WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION) return
-                if (p2pAnswered) return
-                try {
-                    m.requestGroupInfo(ch) { g: WifiP2pGroup? ->
-                        if (p2pAnswered) return@requestGroupInfo
-                        if (g != null && g.isGroupOwner) {
-                            val ssid = g.networkName ?: ""
-                            val pass = try { g.passphrase ?: "" } catch (_: Throwable) { "" }
-                            answerP2p(ssid, pass, null)
-                        }
+                when (intent.action) {
+                    WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION -> {
+                        if (p2pJoinPending == null || p2pJoinAnswered) return
+                        try {
+                            m.requestPeers(ch) { peers: WifiP2pDeviceList ->
+                                if (p2pJoinAnswered) return@requestPeers
+                                val peer = pickGoPeer(peers)
+                                if (peer != null) {
+                                    tryJoinPeer(m, ch, peer)
+                                } else if (p2pJoinDiscoverRetries < 4) {
+                                    p2pJoinDiscoverRetries++
+                                    p2pHandler.postDelayed({ retryP2pDiscover(m, ch) }, 2500)
+                                } else {
+                                    answerP2pJoin(null, "p2p_no_peer: group owner not visible — enable location service and keep devices close")
+                                }
+                            }
+                        } catch (_: Exception) {}
                     }
-                } catch (_: Exception) {}
+                    WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION -> {
+                        if (p2pJoinPending != null && !p2pJoinAnswered) {
+                            try {
+                                m.requestConnectionInfo(ch) { info: WifiP2pInfo ->
+                                    if (p2pJoinAnswered) return@requestConnectionInfo
+                                    if (info.groupFormed && info.groupOwnerAddress != null) {
+                                        answerP2pJoin(info.groupOwnerAddress.hostAddress, null)
+                                    }
+                                }
+                            } catch (_: Exception) {}
+                            return
+                        }
+                        if (p2pAnswered) return
+                        try {
+                            m.requestGroupInfo(ch) { g: WifiP2pGroup? ->
+                                if (p2pAnswered) return@requestGroupInfo
+                                if (g != null && g.isGroupOwner) {
+                                    val ssid = g.networkName ?: ""
+                                    val pass = try { g.passphrase ?: "" } catch (_: Throwable) { "" }
+                                    answerP2p(ssid, pass, null)
+                                }
+                            }
+                        } catch (_: Exception) {}
+                    }
+                }
             }
         }
-        // system (protected) broadcast — no RECEIVER_EXPORTED flag needed
-        applicationContext.registerReceiver(receiver, IntentFilter(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION))
+        val filter = IntentFilter().apply {
+            addAction(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION)
+            addAction(WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION)
+        }
+        // system (protected) broadcasts — no RECEIVER_EXPORTED flag needed
+        applicationContext.registerReceiver(receiver, filter)
         p2pReceiver = receiver
+    }
+
+    /** Picks the group owner out of the peer list: a single peer in range is
+     *  unambiguous; otherwise prefer one whose name the QR SSID ends with,
+     *  then our own brand, then any available peer. */
+    private fun pickGoPeer(peers: WifiP2pDeviceList): WifiP2pDevice? {
+        val avail = try {
+            peers.deviceList.filter { it.status == WifiP2pDevice.AVAILABLE }
+        } catch (_: Exception) {
+            return null
+        }
+        if (avail.size == 1) return avail[0]
+        avail.firstOrNull { d ->
+            val n = d.deviceName ?: ""
+            (p2pJoinSsid.endsWith(n) && n.isNotEmpty()) || n.contains("PEYVAND", ignoreCase = true)
+        }?.let { return it }
+        return avail.firstOrNull()
+    }
+
+    /** Joins the group owner: API 29+ associates with the known group
+     *  credentials (no pairing dialogs); older builds use WPS PBC. */
+    private fun tryJoinPeer(m: WifiP2pManager, ch: WifiP2pManager.Channel, device: WifiP2pDevice) {
+        if (p2pJoinAnswered || device.deviceAddress.isNullOrEmpty()) return
+        val cfg = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && p2pJoinPass.isNotEmpty()) {
+            WifiP2pConfig.Builder()
+                .setDeviceAddress(device.deviceAddress)
+                .setNetworkName(p2pJoinSsid)
+                .setPassphrase(p2pJoinPass)
+                .build()
+        } else {
+            @Suppress("DEPRECATION")
+            WifiP2pConfig().apply {
+                deviceAddress = device.deviceAddress
+                wps.setup = WpsInfo.PBC
+            }
+        }
+        try {
+            m.connect(ch, cfg, object : WifiP2pManager.ActionListener {
+                override fun onSuccess() { /* CONNECTION_CHANGED follows */ }
+                override fun onFailure(reason: Int) {
+                    answerP2pJoin(null, "p2p_connect_failed: reason $reason")
+                }
+            })
+        } catch (e: Exception) {
+            answerP2pJoin(null, "p2p_connect_error: ${e.message}")
+        }
+    }
+
+    private fun retryP2pDiscover(m: WifiP2pManager, ch: WifiP2pManager.Channel) {
+        if (p2pJoinPending == null || p2pJoinAnswered) return
+        try {
+            m.discoverPeers(ch, object : WifiP2pManager.ActionListener {
+                override fun onSuccess() {}
+                override fun onFailure(reason: Int) {}
+            })
+        } catch (_: Exception) {}
+    }
+
+    /** Client-side automatic join of the host's Wi-Fi Direct group. The
+     *  answer carries the GO address the server listens on. */
+    private fun connectP2pDirect(ssid: String, pass: String, result: MethodChannel.Result) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O_MR1) {
+            result.error("unsupported", "wifi-direct join needs Android 8.1+", null)
+            return
+        }
+        if (p2pJoinPending != null) {
+            result.error("already_running", "p2p join already in progress", null)
+            return
+        }
+        val m = try {
+            applicationContext.getSystemService(Context.WIFI_P2P_SERVICE) as? WifiP2pManager
+        } catch (_: Exception) { null }
+        if (m == null) {
+            result.error("p2p_init_failed", "WifiP2pManager unavailable", null)
+            return
+        }
+        val ch = try { p2pChannel ?: m.initialize(applicationContext, Looper.getMainLooper(), null) } catch (_: Exception) { null }
+        if (ch == null) {
+            result.error("p2p_init_failed", "WifiP2pManager.initialize failed", null)
+            return
+        }
+        p2pManager = m
+        p2pChannel = ch
+        p2pJoinSsid = ssid
+        p2pJoinPass = pass
+        p2pJoinAnswered = false
+        p2pJoinDiscoverRetries = 0
+        p2pJoinPending = result
+        registerP2pReceiver()
+        p2pHandler.removeCallbacks(p2pJoinTimeout)
+        p2pHandler.postDelayed(p2pJoinTimeout, 35000)
+        // the GO group can take a few seconds to appear in discovery — the
+        // first scan starts now and retries cover the warm-up window
+        try {
+            m.discoverPeers(ch, object : WifiP2pManager.ActionListener {
+                override fun onSuccess() {}
+                override fun onFailure(reason: Int) {
+                    if (!p2pJoinAnswered && p2pJoinDiscoverRetries < 4) {
+                        p2pJoinDiscoverRetries++
+                        p2pHandler.postDelayed({ retryP2pDiscover(m, ch) }, 2500)
+                    } else if (!p2pJoinAnswered) {
+                        answerP2pJoin(null, "p2p_discover_failed: reason $reason")
+                    }
+                }
+            })
+        } catch (e: Exception) {
+            answerP2pJoin(null, "p2p_discover_error: ${e.message}")
+        }
+    }
+
+    private fun answerP2pJoin(ip: String?, err: String?) {
+        if (p2pJoinAnswered) return
+        p2pJoinAnswered = true
+        p2pHandler.removeCallbacks(p2pJoinTimeout)
+        val r = p2pJoinPending
+        p2pJoinPending = null
+        if (r == null) return
+        if (err != null) r.error("p2p_join_failed", err, null) else r.success(mapOf("ip" to (ip ?: "")))
+    }
+
+    /** Cancels a still-pending join (never the established group — the
+     *  session may still use it). */
+    private fun stopP2pJoinInternal() {
+        answerP2pJoin(null, null)
+        try {
+            val m = p2pManager ?: return
+            val ch = p2pChannel ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) m.cancelConnect(ch)
+        } catch (_: Exception) {}
     }
 
     private fun answerP2p(ssid: String, pass: String, err: String?) {

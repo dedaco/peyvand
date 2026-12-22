@@ -1,4 +1,7 @@
 class AppConst {
+  /// Human-facing app version (kept in sync with pubspec.yaml).
+  static const String appVersion = '0.7.0+7';
+
   /// TCP transfer port (matches mockup: FTPS : 2121)
   static const int tcpPort = 2121;
   static const int tcpPortTries = 20;

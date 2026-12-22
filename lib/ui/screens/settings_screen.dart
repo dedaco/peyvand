@@ -1,5 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
+import '../../core/app_log.dart';
+import '../../core/constants.dart';
+import '../../core/models.dart';
 import '../../core/theme.dart';
 import '../../services/session_controller.dart';
 import '../../ui/widgets/common.dart';
@@ -86,6 +90,44 @@ class SettingsScreen extends StatelessWidget {
               ),
               const SizedBox(height: 12),
               SoftCard(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'گزارش خطایابی',
+                      style: TextStyle(fontFamily: 'Vazirmatn', fontSize: 13.5, fontWeight: FontWeight.w800, color: t.text),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'اگر هات‌اسپات، اتصال یا انتقال درست کار نمی‌کند، گزارش اجرای برنامه را کپی یا ذخیره کنید و برای تیم ارسال کنید — گزارش هیچ رمز یا کلیدی در بر ندارد.',
+                      style: TextStyle(fontFamily: 'Vazirmatn', fontSize: 11, height: 1.9, color: t.text2),
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton(
+                            onPressed: () {
+                              Clipboard.setData(ClipboardData(text: AppLog.dump(version: AppConst.appVersion)));
+                              ctrl.snack('گزارش کپی شد — در جایی مانند چت بچسبانید', level: MsgLevel.success);
+                            },
+                            child: const Text('کپی گزارش'),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: OutlinedButton(
+                            onPressed: () => ctrl.exportLogToDownloads(),
+                            child: const Text('ذخیرهٔ فایل گزارش'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              SoftCard(
                 padding: EdgeInsets.zero,
                 child: Column(
                   children: [
@@ -103,7 +145,7 @@ class SettingsScreen extends StatelessWidget {
               const SizedBox(height: 18),
               Center(
                 child: Text(
-                  'پیوند · نسخهٔ ۰.۶.۰',
+                  'پیوند · نسخهٔ ۰.۷.۰',
                   style: TextStyle(fontFamily: 'Vazirmatn', fontSize: 11, color: t.text2.withValues(alpha: .8)),
                 ),
               ),
